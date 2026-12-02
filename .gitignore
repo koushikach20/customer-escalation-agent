@@ -1,0 +1,7 @@
+mock.db
+.venv/
+__pycache__/
+.pytest_cache/
+.env
+*.pyc
+AGENTS.md
