@@ -24,6 +24,7 @@ class Settings(BaseModel):
     checkpoint_db: Path = Path(".cache/checkpoints.db")
     audit_db: Path = Path(".cache/audit.db")
     chroma_dir: Path = Path(".chroma")
+    embedding_model: str = "sentence-transformers/all-MiniLM-L6-v2"
 
     @classmethod
     def from_env(cls) -> "Settings":

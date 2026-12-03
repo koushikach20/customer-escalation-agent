@@ -1,26 +1,30 @@
 """Bind refund tool names to their implementations."""
 
-from functools import partial
+from functools import cache, partial
+from typing import Any
 
 import httpx
 
 from core.config import Settings
+from core.retrieval import Embedder
 from core.tools.executor import ToolCallable
+from domain.refunds.retrieval import load_retriever, search_policy
 from domain.refunds.tools.backend_tools import BackendTools
-
-
-def search_policy(query: str, top_k: int = 5) -> dict:
-    """Reserve the policy search interface for P4."""
-    raise NotImplementedError("Policy search is scheduled for P4")
 
 
 def build_toolbox(
     settings: Settings, *, transport: httpx.AsyncBaseTransport | None = None,
+    embedder: Embedder | None = None,
 ) -> dict[str, ToolCallable]:
     """Build adapters for use through ToolExecutor."""
     call = BackendTools(settings, transport).call
+    get_retriever = cache(partial(load_retriever, settings, embedder))
+
+    def policy_tool(query: str, top_k: int = 5) -> dict[str, Any]:
+        return search_policy(get_retriever(), query, top_k).model_dump(mode="json")
+
     return {
-        "search_policy": search_policy,
+        "search_policy": policy_tool,
         "get_order": partial(call, "get_order", "GET", "/orders/{id}", "order_id"),
         "get_shipment": partial(call, "get_shipment", "GET", "/shipments/{id}", "order_id"),
         "get_payments": partial(call, "get_payments", "GET", "/payments"),
