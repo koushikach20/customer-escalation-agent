@@ -200,9 +200,11 @@ def test_lowercase_post_requires_approval(backend: BackendFactory) -> None:
     assert not transport.requests
 
 
-def test_policy_placeholder() -> None:
-    """Check that policy search is registered as a placeholder."""
-    toolbox = build_toolbox(Settings())
+def test_policy_requires_prebuilt_index(tmp_path: Path) -> None:
+    """Register policy search without creating an index on a read."""
+    index = tmp_path / "index"
+    toolbox = build_toolbox(Settings(chroma_dir=index))
     assert set(toolbox) == set(TOOL_SPECS)
-    with pytest.raises(NotImplementedError):
+    with pytest.raises(FileNotFoundError):
         toolbox["search_policy"](query="refund")
+    assert not index.exists()
