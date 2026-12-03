@@ -2,6 +2,11 @@ mock.db
 .venv/
 __pycache__/
 .pytest_cache/
+.ruff_cache/
 .env
+.cache/
+.chroma/
+node_modules/
+results/
 *.pyc
 AGENTS.md
