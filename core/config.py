@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 
 from dotenv import dotenv_values
-from pydantic import BaseModel, SecretStr
+from pydantic import BaseModel, Field, SecretStr
 
 
 class Settings(BaseModel):
@@ -16,6 +16,9 @@ class Settings(BaseModel):
     groq_model: str = ""
     mock_backend_url: str = "http://localhost:8001"
     mock_backend_api_key: SecretStr | None = None
+    mock_backend_db: Path = Path("domain/refunds/mock_backend/mock.db")
+    mock_backend_client_timeout: float = Field(default=5.0, gt=0, allow_inf_nan=False)
+    mock_backend_faults: str = "[]"
     llm_cache: bool = True
     llm_cache_dir: Path = Path(".cache/llm")
     checkpoint_db: Path = Path(".cache/checkpoints.db")
