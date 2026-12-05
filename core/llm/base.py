@@ -2,9 +2,12 @@
 
 import json
 from abc import ABC, abstractmethod
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from time import perf_counter
-from typing import Generic, Protocol, TypeVar
+from typing import Generic, Literal, Protocol, TypeVar
 
 from pydantic import BaseModel, ValidationError
 
@@ -12,6 +15,26 @@ from core.config import Settings
 from core.llm.errors import LLMInvalidOutput, LLMRateLimited, LLMTimeout, LLMUnavailable
 
 ModelT = TypeVar("ModelT", bound=BaseModel)
+LLMAttempt = Literal["primary_retry", "schema_repair", "fallback"]
+_attempt_observer: ContextVar[Callable[[LLMAttempt], None] | None] = ContextVar(
+    "llm_attempt_observer", default=None,
+)
+
+
+@contextmanager
+def observe_llm_attempts(observer: Callable[[LLMAttempt], None]) -> Iterator[None]:
+    """Observe retry, repair and fallback attempts within one client call."""
+    token = _attempt_observer.set(observer)
+    try:
+        yield
+    finally:
+        _attempt_observer.reset(token)
+
+
+def report_llm_attempt(attempt: LLMAttempt) -> None:
+    """Report an attempt to the current observer, if one is registered."""
+    if (observer := _attempt_observer.get()) is not None:
+        observer(attempt)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -86,6 +109,7 @@ class JSONProvider(ABC):
                 raise LLMInvalidOutput(response) from error
             details = error.json(include_input=False, include_context=False, include_url=False)
             repair = f"{instructions}\nYour previous output failed validation. Fix these errors:\n{details}"
+            report_llm_attempt("schema_repair")
             repaired = self._timed_request(repair, user, temperature, started)
             response = replace(
                 repaired,

@@ -37,6 +37,7 @@ class ToolExecutor:
         arguments: Mapping[str, Any],
         *,
         approved: bool = False,
+        on_attempt: Callable[[int], None] | None = None,
     ) -> ToolResult:
         """Run a call with a per-attempt deadline and report total elapsed time."""
         started = perf_counter()
@@ -49,7 +50,7 @@ class ToolExecutor:
                 if not isinstance(key, str) or not key.strip():
                     raise ToolFailure(ToolErrorCode.INVALID_INPUT, "Missing idempotency key")
                 call_arguments["approved"] = approved
-            data = await self._run_attempts(spec, tool, call_arguments)
+            data = await self._run_attempts(spec, tool, call_arguments, on_attempt)
             return ToolResult(
                 tool=spec.name, ok=True, data=data, latency_ms=(perf_counter() - started) * 1000,
             )
@@ -65,8 +66,11 @@ class ToolExecutor:
 
     async def _run_attempts(
         self, spec: ToolSpec, tool: ToolCallable, arguments: dict[str, Any],
+        on_attempt: Callable[[int], None] | None,
     ) -> dict[str, Any]:
         for attempt in range(spec.max_retries + 1):
+            if on_attempt is not None:
+                on_attempt(attempt + 1)
             try:
                 data = await asyncio.wait_for(_invoke(tool, arguments), timeout=spec.timeout_s)
                 if not isinstance(data, dict):
