@@ -1,5 +1,6 @@
 """Groq JSON adapter."""
 
+from httpx import Client
 from groq import APIConnectionError, APIStatusError, APITimeoutError, Groq
 
 from core.config import Settings
@@ -12,12 +13,16 @@ class GroqLLM(JSONProvider):
 
     provider = "groq"
 
-    def __init__(self, settings: Settings, *, repair: bool = True) -> None:
+    def __init__(
+        self, settings: Settings, *, repair: bool = True, http_client: Client | None = None,
+    ) -> None:
         super().__init__(settings, repair=repair)
         self.model = settings.groq_model
         key = settings.groq_api_key
         self._client = (
-            Groq(api_key=key.get_secret_value(), max_retries=0, timeout=30.0)
+            Groq(
+                api_key=key.get_secret_value(), max_retries=0, timeout=30.0, http_client=http_client,
+            )
             if self.model and key and key.get_secret_value()
             else None
         )

@@ -14,7 +14,9 @@ class GeminiLLM(JSONProvider):
 
     provider = "gemini"
 
-    def __init__(self, settings: Settings, *, repair: bool = True) -> None:
+    def __init__(
+        self, settings: Settings, *, repair: bool = True, http_client: httpx.Client | None = None,
+    ) -> None:
         super().__init__(settings, repair=repair)
         self.model = settings.gemini_model
         key = settings.gemini_api_key
@@ -23,7 +25,8 @@ class GeminiLLM(JSONProvider):
                 vertexai=False,
                 api_key=key.get_secret_value(),
                 http_options=types.HttpOptions(
-                    timeout=30_000, retry_options=types.HttpRetryOptions(attempts=1)
+                    timeout=30_000, retry_options=types.HttpRetryOptions(attempts=1),
+                    httpx_client=http_client,
                 ),
             )
             if self.model and key and key.get_secret_value()

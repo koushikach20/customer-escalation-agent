@@ -15,6 +15,8 @@ from core.llm.base import JSONProvider
 from core.llm.errors import LLMInvalidOutput, LLMRateLimited, LLMTimeout, LLMUnavailable
 from core.llm.fake import FakeLLM
 from core.llm.router import FallbackLLM
+from evaluation.budget import LLMCallBudget, LLMCallLimitReached, active_budget
+from evaluation.guarded_transport import GuardedTransport, evaluation_adapters
 from tools import smoke_llm
 
 
@@ -188,3 +190,111 @@ def test_smoke_bounds_calls_even_on_invalid_output(
         assert f"{case_id} provider=gemini" in output
         assert f"{case_id} provider=groq" in output
     assert output.count("validation=failed") == output.count("validation=passed") == 3
+
+
+FakeUpstreams = tuple[list[str], dict[str, list[str | None]], dict[str, httpx.MockTransport]]
+
+
+@pytest.fixture
+def fake_upstreams() -> FakeUpstreams:
+    """Record actual HTTP dispatches and return provider-shaped responses."""
+    calls = []
+    outputs: dict[str, list[str | None]] = {"gemini": [GOOD] * 4, "groq": [GOOD] * 4}
+
+    def gemini_response(request: httpx.Request) -> httpx.Response:
+        calls.append("gemini")
+        output = outputs["gemini"].pop(0)
+        if output is None:
+            return httpx.Response(503, json={
+                "error": {"code": 503, "message": "Unavailable", "status": "UNAVAILABLE"}
+            })
+        return httpx.Response(200, json={
+            "candidates": [{"content": {"parts": [{"text": output}], "role": "model"}}]
+        })
+
+    def groq_response(request: httpx.Request) -> httpx.Response:
+        calls.append("groq")
+        output = outputs["groq"].pop(0)
+        return httpx.Response(200, json={
+            "choices": [{"message": {"content": output, "role": "assistant"}}]
+        })
+
+    return calls, outputs, {
+        "gemini_upstream": httpx.MockTransport(gemini_response),
+        "groq_upstream": httpx.MockTransport(groq_response),
+    }
+
+
+@pytest.mark.parametrize("index", [0, 1])
+@pytest.mark.parametrize("limit", [0, 1])
+def test_adapter_transports_share_budget(
+    settings: Settings, fake_upstreams: FakeUpstreams, index: int, limit: int,
+) -> None:
+    """Block either adapter when the shared budget has no remaining slots."""
+    calls, _, upstreams = fake_upstreams
+    budget = LLMCallBudget(limit)
+    token = active_budget.set(budget)
+    try:
+        with evaluation_adapters(settings, **upstreams) as adapters:
+            if limit:
+                assert adapters[index].generate_json("sys", "user", Answer).parsed.count == 3
+            blocked = adapters[1 - index] if limit else adapters[index]
+            # Groq translates transport exceptions into its SDK's connection error.
+            error = LLMUnavailable if blocked.provider == "groq" else LLMCallLimitReached
+            with pytest.raises(error):
+                blocked.generate_json("sys", "user", Answer)
+            assert calls == ([adapters[index].provider] if limit else [])
+    finally:
+        active_budget.reset(token)
+    assert (budget.calls, budget.blocked) == (limit, True)
+
+
+def test_transport_raises_budget_exception_before_forwarding() -> None:
+    """Reject an exhausted request before it reaches the upstream transport."""
+    upstream = Mock(spec=httpx.BaseTransport)
+    transport = GuardedTransport(LLMCallBudget(0), upstream)
+    with pytest.raises(LLMCallLimitReached):
+        transport.handle_request(httpx.Request("POST", "https://example.invalid"))
+    upstream.handle_request.assert_not_called()
+
+
+@pytest.mark.parametrize("index", [0, 1])
+def test_repair_reserves_its_own_slot(
+    settings: Settings, fake_upstreams: FakeUpstreams, index: int,
+) -> None:
+    """Count the initial request and schema repair as separate calls."""
+    calls, outputs, upstreams = fake_upstreams
+    budget = LLMCallBudget(2)
+    token = active_budget.set(budget)
+    try:
+        with evaluation_adapters(settings, **upstreams) as adapters:
+            adapter = adapters[index]
+            outputs[adapter.provider] = [BAD, GOOD]
+            assert adapter.generate_json("sys", "user", Answer).parsed.count == 3
+            assert calls == [adapter.provider] * 2
+    finally:
+        active_budget.reset(token)
+    assert (budget.calls, budget.blocked) == (2, False)
+
+
+@pytest.mark.parametrize("limit", [3, 4])
+def test_router_retries_and_fallback_share_budget(
+    settings: Settings, fake_upstreams: FakeUpstreams, limit: int,
+) -> None:
+    """Count each primary attempt and require a remaining slot for fallback."""
+    calls, outputs, upstreams = fake_upstreams
+    outputs["gemini"] = [None] * 3
+    budget = LLMCallBudget(limit)
+    token = active_budget.set(budget)
+    try:
+        with evaluation_adapters(settings, **upstreams) as (primary, fallback):
+            router = FallbackLLM(primary, fallback, wait=Mock())
+            if limit == 3:
+                with pytest.raises(LLMUnavailable):
+                    router.generate_json("sys", "user", Answer)
+            else:
+                assert router.generate_json("sys", "user", Answer).provider == "groq"
+    finally:
+        active_budget.reset(token)
+    assert calls == ["gemini"] * 3 + (["groq"] if limit == 4 else [])
+    assert (budget.calls, budget.blocked) == (limit, limit == 3)
