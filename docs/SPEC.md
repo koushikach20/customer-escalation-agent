@@ -1,6 +1,6 @@
 # Project 12 – Customer Escalation & Refund Resolver: Project Spec
 
-Koushika · Incedo Pre-Joining Mini Project · Draft v0.3 · 16 Nov 2026
+Koushika · Incedo Pre-Joining Mini Project · Draft v0.4 · 5 Dec 2026
 
 ## 1. Problem Statement
 
@@ -278,7 +278,7 @@ Rules built into the schema, so a bad answer fails validation instead of reachin
 | Fallback LLM | GPT-OSS 120B on Groq (free tier) | Free limits are small (about 8K tokens a minute and 200K a day at the time of writing): fallback and small tests only |
 | Model wrapper | One interface over both providers | Cache responses during development to save quota |
 | Orchestration | LangGraph | SQLite checkpointer so approval pauses survive a restart |
-| Retrieval | ChromaDB, all-MiniLM-L6-v2, BM25 | Short chunks by policy section; hybrid keyword plus semantic search; index built ahead of time |
+| Retrieval | ChromaDB, all-MiniLM-L6-v2, BM25 | Short chunks by policy section; hybrid keyword plus semantic search; index built ahead of time; if torch does not fit the Render 512 MB limit, query embedding may move to an ONNX build of the same model |
 | API and schemas | FastAPI, Pydantic |  |
 | Mock backend | FastAPI, SQLite | See section 9 |
 | UI | React, Tailwind CSS | Three screens, built last; Streamlit is the fallback |
@@ -286,17 +286,17 @@ Rules built into the schema, so a bad answer fails validation instead of reachin
 | Tracing and audit | Own SQLite table, shown in the UI |  |
 | Testing and CI | pytest, GitHub Actions |  |
 | Packaging | Docker, Docker Compose |  |
-| Hosting | To be decided | AWS (EC2 with Docker Compose) or Render; revisit once the core works |
+| Hosting | Render free web service (Docker) | One self-contained image (service, mock backend and built UI) for the live demo; limits: 512 MB RAM, sleeps after 15 idle minutes, ephemeral storage. The three-container stack runs locally with Docker Compose |
 
 ## 15. Assumptions and Open Items
 
 - No mentor input yet: scope, deliverables and targets here are our own assumptions until a mentor confirms them.
 - Synthetic data and mock APIs are acceptable; all policies, thresholds and test cases are our own design.
-- The final deadline is assumed to be 1 Dec 2026; interim checkpoints are unknown.
+- The final deadline is 18 Dec 2026 (confirmed); interim checkpoints are unknown.
 - Expected deliverables: code, a running demo, an architecture document and an evaluation report.
 - Approval depth: approve, reject and edit, with two approval levels set by the refund amount.
 - Free-tier LLM quotas are enough if responses are cached and development runs use a small test subset.
-- Hosting is decided later (AWS with Docker Compose, or Render); the service is built to run under Docker Compose anywhere.
+- Hosting is Render's free tier for the live demo, with Docker Compose as the local stack. No budget is available for paid hosting, so the free-tier limits (512 MB RAM, sleep after 15 idle minutes, ephemeral storage that loses pending approvals and audit history on restart) are accepted and documented.
 - If the schedule forces cuts, drop the React interface first (Streamlit instead), then the fallback model; keep evaluation and the approval gate.
 
 ## 16. Build Plan, Status and Working Rules
@@ -311,7 +311,7 @@ Rules built into the schema, so a bad answer fails validation instead of reachin
 
 **Still to do before the agent**
 
-- Accounts and keys (Gemini, Groq, GitHub, Docker)
+- Accounts and keys (Gemini, Groq, GitHub, Docker, Render)
 - LLM smoke test: both models return valid structured output
 - Repo finish: requirements file and a CI stub
 
@@ -325,20 +325,12 @@ Rules built into the schema, so a bad answer fails validation instead of reachin
 6. Verifier (groundedness) and failure handling
 7. Approval gate with checkpointing
 8. React approver interface
-9. Docker, CI and hosting
+9. Docker, CI and the Render deploy (single-container demo image)
 10. Final evaluation run, documentation and demo video
-
-**P2 scope and P8 approval requirement.** P2 covers authenticated mock API
-writes, idempotency, validation, and fault handling. Graph-level approval is
-intentionally deferred to P8, when the approval gate and checkpointing are
-implemented. AGENTS.md hard rule 8 requires code to make refund, email, and
-ticket write tools reachable only through the approval gate. In P8, reconcile
-that rule with the current ticket registration (`requires_approval=False`)
-and the ticket approval entry in section 7. Obtain approval before changing
-the protected `domain/refunds/contracts.py` file.
 
 - Core and domain code live in separate folders so the domain can be swapped.
 - The evaluation set is written before the agent and re-run at each milestone.
 - Write tools are reachable only through the approval gate, enforced in code and not in the prompt.
 - Secrets stay in environment variables, never in the repo.
 - README, architecture document and evaluation report are written as the work progresses.
+- The LLM-call cap in evaluation runs is enforced at the provider HTTP transport for the supported adapters (Gemini and Groq), backed by an import-guard test. It is not network-level isolation.
