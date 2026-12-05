@@ -328,6 +328,15 @@ Rules built into the schema, so a bad answer fails validation instead of reachin
 9. Docker, CI and hosting
 10. Final evaluation run, documentation and demo video
 
+**P2 scope and P8 approval requirement.** P2 covers authenticated mock API
+writes, idempotency, validation, and fault handling. Graph-level approval is
+intentionally deferred to P8, when the approval gate and checkpointing are
+implemented. AGENTS.md hard rule 8 requires code to make refund, email, and
+ticket write tools reachable only through the approval gate. In P8, reconcile
+that rule with the current ticket registration (`requires_approval=False`)
+and the ticket approval entry in section 7. Obtain approval before changing
+the protected `domain/refunds/contracts.py` file.
+
 - Core and domain code live in separate folders so the domain can be swapped.
 - The evaluation set is written before the agent and re-run at each milestone.
 - Write tools are reachable only through the approval gate, enforced in code and not in the prompt.
