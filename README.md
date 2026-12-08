@@ -70,3 +70,7 @@ For Compose, set startup faults as a JSON array in the service environment.
 environment:
   MOCK_BACKEND_FAULTS: '[{"target":"shipments","mode":"unavailable","count":1}]'
 ```
+
+## Approval API
+
+Build the policy index with `python -m domain.refunds.retrieval build`, start the seeded mock backend, then run `python -m uvicorn service.main:create_app --factory --port 8000`. See [API setup, endpoints, and offline tests](docs/api.md).

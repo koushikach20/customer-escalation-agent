@@ -250,7 +250,8 @@ def test_schema_repair_is_counted_separately_from_primary_retry() -> None:
 def test_failed_ticket_retries_once_with_the_same_key() -> None:
     state, _, calls = _run("S5", ticket_failure=True)
     keys = [args["idempotency_key"] for name, args in calls if name == "create_escalation_ticket"]
-    assert keys == ["escalation:S5"] * 2
+    assert len(keys) == 2 and keys[0] == keys[1]
+    assert keys[0].startswith("S5:create_escalation_ticket:")
     assert state["retry_counts"]["escalate"]["create_escalation_ticket"] == 1
     assert state["resolution"].escalation_reasons == ["legal_threat", "tool_failure"]
     assert state["resolution"].reasoning.endswith("Ticket creation failed.")
@@ -261,7 +262,7 @@ def test_automatic_ticket_passes_the_ticket_gate() -> None:
     name, arguments = calls[-1]
     assert name == "create_escalation_ticket"
     assert arguments["approved"] is True
-    assert arguments["idempotency_key"] == "escalation:S9"
+    assert arguments["idempotency_key"].startswith("S9:create_escalation_ticket:")
     assert state["resolution"].reasoning == "Escalation ticket created."
 
 

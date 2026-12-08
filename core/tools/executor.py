@@ -8,7 +8,9 @@ from random import uniform
 from time import perf_counter
 from typing import Any
 
+from core.audit import AuditUnavailable
 from core.contracts import ToolError, ToolErrorCode, ToolKind, ToolResult, ToolSpec, new_id
+from core.tools.authorization import WriteAuthorization, active_write
 
 ToolCallable = Callable[..., Any]
 
@@ -55,7 +57,9 @@ class ToolExecutor:
         arguments: Mapping[str, Any],
         *,
         approved: bool = False,
+        authorization: WriteAuthorization | None = None,
         on_attempt: Callable[[int], None] | None = None,
+        on_failure: Callable[[int, ToolErrorCode], None] | None = None,
     ) -> ToolResult:
         """Run a call with a per-attempt deadline and report total elapsed time."""
         started = perf_counter()
@@ -68,11 +72,21 @@ class ToolExecutor:
                 key = call_arguments.get("idempotency_key")
                 if not isinstance(key, str) or not key.strip():
                     raise ToolFailure(ToolErrorCode.INVALID_INPUT, "Missing idempotency key")
+                if authorization is None or not authorization.matches(
+                    spec.name, call_arguments, human=spec.requires_approval,
+                ):
+                    raise ToolFailure(ToolErrorCode.INVALID_INPUT, "Write requires approval scoped to its arguments")
                 call_arguments["approved"] = approved
-            data = await self._run_attempts(spec, call_id, tool, call_arguments, on_attempt)
+            token = active_write.set(authorization if spec.kind is ToolKind.WRITE else None)
+            try:
+                data = await self._run_attempts(spec, call_id, tool, call_arguments, on_attempt, on_failure)
+            finally:
+                active_write.reset(token)
             return ToolResult(
                 call_id=call_id, tool=spec.name, ok=True, data=data, latency_ms=(perf_counter() - started) * 1000,
             )
+        except AuditUnavailable:
+            raise
         except ToolFailure as exc:
             error = exc.error
         except asyncio.CancelledError:
@@ -86,6 +100,7 @@ class ToolExecutor:
     async def _run_attempts(
         self, spec: ToolSpec, call_id: str, tool: ToolCallable, arguments: dict[str, Any],
         on_attempt: Callable[[int], None] | None,
+        on_failure: Callable[[int, ToolErrorCode], None] | None,
     ) -> dict[str, Any]:
         previous_end = None
         for attempt in range(spec.max_retries + 1):
@@ -98,6 +113,8 @@ class ToolExecutor:
                     raise ToolFailure(ToolErrorCode.INTERNAL, "Tool returned invalid data")
                 self._observe(spec, call_id, attempt, arguments, data, None, started, previous_end)
                 return data
+            except AuditUnavailable:
+                raise
             except asyncio.TimeoutError:
                 failure = ToolFailure(ToolErrorCode.TIMEOUT, "Tool attempt timed out")
             except ToolFailure as exc:
@@ -106,6 +123,8 @@ class ToolExecutor:
                 failure = ToolFailure(ToolErrorCode.INTERNAL, "Tool execution failed")
 
             self._observe(spec, call_id, attempt, arguments, None, failure.error, started, previous_end)
+            if on_failure is not None:
+                on_failure(attempt + 1, failure.error.code)
             previous_end = perf_counter()
             if not failure.error.retryable or attempt == spec.max_retries:
                 raise failure

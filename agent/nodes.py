@@ -4,26 +4,28 @@ from asyncio import to_thread
 from collections import Counter
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime
 from inspect import isawaitable, iscoroutinefunction
 from typing import Any
 
 from core.contracts import (
-    ApprovalRequest, AuditEvent, AuditEventType, ToolErrorCode, ToolEvidence, ToolKind, ToolResult, VerifierReport, utcnow,
+    ApprovalStatus, AuditEvent, AuditEventType, ToolErrorCode, ToolEvidence, ToolKind, ToolResult, VerifierReport, new_id, utcnow,
 )
+from core.audit import AuditStore, AuditUnavailable
 from core.llm.base import JSONProvider, LLMAttempt, LLMClient, observe_llm_attempts
 from core.llm.errors import LLMInvalidOutput, LLMRateLimited, LLMUnavailable
 from core.llm.router import FallbackLLM
+from core.tools.authorization import WriteAuthorization, write_key
 from core.tools.executor import ToolCallable, ToolExecutor, ToolFailure
 from domain.refunds.contracts import (
     TOOL_IO, TOOL_SPECS, CreateTicketIn, Decision, EscalationReason, GetRefundHistoryOut,
     Order, ParsedIntent, ReasonCode, RequestType, Resolution, ResolveStatus, SearchPolicyOut, Urgency,
 )
 
-from domain.refunds.risk_policy import APPROVAL_TTL_HOURS, ApproverRole, required_approver
+from domain.refunds.risk_policy import ApproverRole, required_approver
 
 from agent.prompts import load_parse_prompt
-from agent.resolution import applicable_policy_hits, check_grounding, generate_draft
+from agent.resolution import applicable_policy_hits, bind_action, check_grounding, generate_draft
 from agent.state import AgentState
 
 _EMPTY_POLICY = "No matching policy clauses"
@@ -45,6 +47,8 @@ class GraphDeps:
     now: Callable[[], datetime] = utcnow
     step_limit: int = 8
     judge: LLMClient | None = None
+    audit: AuditStore | None = None
+    approval_record: Callable[[str], dict[str, str] | None] | None = None
 
 
 def _audit(
@@ -125,7 +129,7 @@ def _checked_tool(name: str, tool: ToolCallable) -> ToolCallable:
     input_model, output_model = TOOL_IO[name]
 
     async def checked(**kwargs: Any) -> dict[str, Any]:
-        authorization = {"approved": kwargs.pop("approved")} if name == _TICKET_TOOL else {}
+        authorization = {"approved": kwargs.pop("approved")} if TOOL_SPECS[name].kind is ToolKind.WRITE else {}
         validated = input_model.model_validate(kwargs).model_dump(mode="json")
         if iscoroutinefunction(tool):
             raw = await tool(**validated, **authorization)
@@ -145,15 +149,31 @@ def _record_retries(state: AgentState, node: str, counts: dict[str, int]) -> Non
 
 async def _record_tool(
     state: AgentState, node: str, name: str,
-    execute: Callable[[Callable[[int], None]], Awaitable[ToolResult]],
+    execute: Callable[[Callable[[int], None], Callable[[int, ToolErrorCode], None]], Awaitable[ToolResult]], *,
+    audit: AuditStore | None = None, write_id: str | None = None,
+    observed_failures: list[ToolErrorCode] | None = None,
 ) -> ToolResult:
     attempts = 0
+    attempt_id = None
 
     def record_attempt(attempt: int) -> None:
-        nonlocal attempts
+        nonlocal attempts, attempt_id
         attempts = attempt
+        if write_id is not None and audit is not None:
+            attempt_id = new_id("attempt")
+            _audit(state, AuditEventType.TOOL_CALLED, actor=f"tool:{name}", node=node,
+                   attempt=attempt, attempt_id=attempt_id, outcome="prepared", idempotency_key=write_id)
+            audit.append(state["audit_events"])
 
-    result = await execute(record_attempt)
+    def record_failure(attempt: int, code: ToolErrorCode) -> None:
+        if observed_failures is not None:
+            observed_failures.append(code)
+        if write_id is not None and audit is not None:
+            _audit(state, AuditEventType.TOOL_FAILED, actor=f"tool:{name}", node=node,
+                   attempt=attempt, attempt_id=attempt_id, code=code.value, idempotency_key=write_id)
+            audit.append(state["audit_events"])
+
+    result = await execute(record_attempt, record_failure)
     state["tool_results"] = {**state.get("tool_results", {}), result.call_id: result}
     _record_retries(state, node, {name: max(0, attempts - 1)})
     _audit(state, AuditEventType.TOOL_CALLED, actor=f"tool:{name}", call_id=result.call_id,
@@ -191,7 +211,7 @@ async def _run_read(
         return deps.toolbox[name](**kwargs)
 
     tool = search_policy if name == "search_policy" else invoke
-    return await _record_tool(state, "gather_evidence", name, lambda on_attempt: deps.executor.run(
+    return await _record_tool(state, "gather_evidence", name, lambda on_attempt, on_failure: deps.executor.run(
         spec, _checked_tool(name, tool), arguments, on_attempt=on_attempt,
     ))
 
@@ -209,9 +229,12 @@ async def _authorize_escalation_ticket(
         return deps.toolbox[_TICKET_TOOL](**kwargs)
 
     tool = _checked_tool(_TICKET_TOOL, invoke)
-    return await _record_tool(state, "escalate", _TICKET_TOOL, lambda on_attempt: deps.executor.run(
-        spec, tool, ticket.model_dump(mode="json"), approved=True, on_attempt=on_attempt,
-    ))
+    args = ticket.model_dump(mode="json")
+    authorization = WriteAuthorization.bind(_TICKET_TOOL, args, human=False)
+    return await _record_tool(state, "escalate", _TICKET_TOOL, lambda on_attempt, on_failure: deps.executor.run(
+        spec, tool, args, approved=True, authorization=authorization,
+        on_attempt=on_attempt, on_failure=on_failure,
+    ), audit=deps.audit, write_id=ticket.idempotency_key)
 
 
 async def gather_evidence(state: AgentState, deps: GraphDeps) -> AgentState:
@@ -293,20 +316,35 @@ async def escalate(state: AgentState, deps: GraphDeps) -> AgentState:
     identifiers = " ".join(filter(None, (
         intent.order_id if intent else None, intent.customer_id if intent else None, request.customer_id,
     )))
+    uncertain = state.get("uncertain_action")
+    reconciliation = (
+        f"Reconcile {uncertain}: the write may already have succeeded. " if uncertain else ""
+    )
     ticket = CreateTicketIn(
         request_id=request.request_id,
-        summary=(f"Review request {request.request_id}. IDs: {identifiers}. Failures: {failures}. "
+        summary=(reconciliation + f"Review request {request.request_id}. IDs: {identifiers}. Failures: {failures}. "
                  f"Customer text: {request.text}")[:1000],
         reasons=reasons,
         priority=intent.urgency if intent else Urgency.NORMAL,
-        idempotency_key=f"escalation:{request.request_id}",
+        idempotency_key="temporary",
     )
+    ticket = ticket.model_copy(update={"idempotency_key": write_key(
+        request.request_id, _TICKET_TOOL, ticket.model_dump(mode="json", exclude={"idempotency_key"}),
+    )})
     result = await _authorize_escalation_ticket(state, deps, ticket)
     if not result.ok:
         _add_reasons(state, EscalationReason.TOOL_FAILURE)
+    if result.ok:
+        state["audit_events"] = [*state.get("audit_events", []), AuditEvent(
+            event_id=f"executed:{ticket.idempotency_key}", request_id=request.request_id,
+            type=AuditEventType.ACTION_EXECUTED, actor=f"tool:{_TICKET_TOOL}",
+            payload={"receipt": result.data, "idempotency_key": ticket.idempotency_key}, ts=deps.now(),
+        )]
     _audit(state, AuditEventType.ESCALATED, node="escalate", reasons=state["escalation_reasons"],
            ticket_call_id=result.call_id, ticket_created=result.ok)
     reasoning = "Escalation ticket created." if result.ok else "Human review needed. Ticket creation failed."
+    if reconciliation:
+        reasoning = reconciliation + reasoning
     draft = state.get("resolution")
     report = state.get("verifier")
     if draft and report and report.passed and draft.decision == Decision.ESCALATE:
@@ -403,7 +441,7 @@ def verify_grounding(state: AgentState, deps: GraphDeps) -> AgentState:
     state["verifier_cache_key"] = key
     _audit(state, AuditEventType.VERIFIER_RESULT, node="verify_grounding",
            passed=report.passed, score=report.groundedness_score, provider=provider,
-           unsupported_claims=report.unsupported_claims)
+           unsupported_claim_count=len(report.unsupported_claims))
     if report.passed:
         resolution = state["resolution"]
         if resolution.decision == Decision.ESCALATE:
@@ -418,27 +456,89 @@ def verify_grounding(state: AgentState, deps: GraphDeps) -> AgentState:
         state["redraft"] = True
     return state
 
-
-def approval_gate(state: AgentState, deps: GraphDeps) -> AgentState:
-    """Record the pending approval or return a no-action resolution."""
-    state = state.copy()
+async def execute_actions(state: AgentState, deps: GraphDeps) -> AgentState:
+    """Execute the exact verified plan recorded by an authorized human decision."""
+    approval = state["approval"]
     resolution = state["resolution"]
+    payload = deps.approval_record(approval.request_id) if deps.approval_record else None
+    if (
+        approval.status not in {ApprovalStatus.APPROVED, ApprovalStatus.EDITED}
+        or not state["verifier"].passed or payload is None
+        or payload.get("resolution") != resolution.model_dump_json()
+        or approval.request_id != state["request"].request_id
+    ):
+        raise PermissionError("Execution requires the recorded verified approval")
+
+    if deps.audit is None:
+        raise AuditUnavailable("A durable audit store is required for customer writes")
+    persisted = deps.audit.read(resolution.request_id)
+    settled = {event.event_id: event for event in persisted}
+    prepared = {
+        event.payload.get("idempotency_key") for event in persisted
+        if event.type == AuditEventType.TOOL_CALLED and event.payload.get("outcome") == "prepared"
+    }
+    # Customer communication depends on the refund succeeding.
+    actions = sorted(resolution.proposed_actions, key=lambda action: action.tool != "issue_refund")
+    for action in actions:
+        name = action.tool
+        spec = TOOL_SPECS[name]
+        if not spec.requires_approval:
+            raise PermissionError("The approved path only handles approval-gated actions")
+        args = bind_action(resolution.request_id, action).args
+        if args != action.args:
+            raise PermissionError("Approved arguments do not match the dispatch")
+        key = args["idempotency_key"]
+        success_id, failure_id = f"executed:{key}", f"write-outcome:{key}"
+        if success_id in settled:
+            continue
+        if failure_id in settled:
+            return _stop_action(state, name, settled[failure_id].payload["outcome"])
+
+        tool = _checked_tool(name, deps.toolbox.get(name, lambda **_: None))
+        authorization = WriteAuthorization.bind(name, args, human=True)
+        failures: list[ToolErrorCode] = []
+        result = await _record_tool(state, "execute_actions", name, lambda on_attempt, on_failure: deps.executor.run(
+            spec, tool, args, approved=True, authorization=authorization,
+            on_attempt=on_attempt, on_failure=on_failure,
+        ), audit=deps.audit, write_id=key, observed_failures=failures)
+        if result.ok and result.data["status"] != "failed":
+            event = AuditEvent(
+                event_id=success_id, request_id=resolution.request_id,
+                type=AuditEventType.ACTION_EXECUTED, actor=f"tool:{name}",
+                payload={"receipt": result.data, "idempotency_key": key, "outcome": "confirmed"},
+                ts=deps.now(),
+            )
+            _persist_action_event(state, deps, event)
+            continue
+
+        ambiguous = {ToolErrorCode.TIMEOUT, ToolErrorCode.UNAVAILABLE, ToolErrorCode.INTERNAL,
+                     ToolErrorCode.CONFLICT}
+        if result.error:
+            failures.append(result.error.code)
+        outcome = "unknown" if key in prepared or ambiguous.intersection(failures) else "rejected"
+        event = AuditEvent(
+            event_id=failure_id, request_id=resolution.request_id,
+            type=AuditEventType.TOOL_FAILED, actor=f"tool:{name}",
+            payload={"outcome": outcome, "idempotency_key": key,
+                     "code": result.error.code.value if result.error else "backend_failed"},
+            ts=deps.now(),
+        )
+        _persist_action_event(state, deps, event)
+        return _stop_action(state, name, outcome)
+
     state["status"] = ResolveStatus.COMPLETED
-    if resolution.requires_approval:
-        action = next(
-            action for action in resolution.proposed_actions
-            if required_approver(action.tool, resolution.amount) == state["approver"]
-        )
-        now = deps.now()
-        approval = ApprovalRequest(
-            request_id=resolution.request_id, tool=action.tool, args=action.args,
-            risk_summary=resolution.reasoning, required_role=state["approver"],
-            created_at=now, expires_at=now + timedelta(hours=APPROVAL_TTL_HOURS),
-        )
-        state["approval"] = approval
-        state["status"] = ResolveStatus.PENDING_APPROVAL
-        _audit(state, AuditEventType.APPROVAL_REQUESTED, node="approval_gate",
-               approval_id=approval.approval_id, role=approval.required_role)
-    _audit(state, AuditEventType.RESPONSE_RETURNED, node="approval_gate",
-           decision=resolution.decision.value, status=state["status"].value)
+    _audit(state, AuditEventType.RESPONSE_RETURNED, node="execute_actions", status=state["status"].value)
+    return state
+
+
+def _persist_action_event(state: AgentState, deps: GraphDeps, event: AuditEvent) -> None:
+    state["audit_events"] = [*state.get("audit_events", []), event]
+    if deps.audit:
+        deps.audit.append(state["audit_events"])
+
+
+def _stop_action(state: AgentState, name: str, outcome: str) -> AgentState:
+    if outcome == "unknown":
+        state["uncertain_action"] = name
+    _add_reasons(state, EscalationReason.TOOL_FAILURE)
     return state

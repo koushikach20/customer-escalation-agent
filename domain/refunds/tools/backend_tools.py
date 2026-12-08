@@ -9,7 +9,8 @@ from pydantic import ValidationError
 from core.config import Settings
 from core.contracts import ToolErrorCode
 from core.tools.executor import ToolFailure
-from domain.refunds.contracts import TOOL_IO
+from core.tools.authorization import active_write
+from domain.refunds.contracts import TOOL_IO, TOOL_SPECS
 
 _STATUS_CODES = {
     400: ToolErrorCode.INVALID_INPUT,
@@ -43,7 +44,11 @@ class BackendTools:
         method = method.upper()
         if method not in {"GET", "POST"}:
             raise ToolFailure(ToolErrorCode.INVALID_INPUT, "Unsupported HTTP method")
-        if method == "POST" and approved is not True:
+        authorization = active_write.get()
+        if method == "POST" and (
+            approved is not True or authorization is None
+            or not authorization.matches(name, arguments, human=TOOL_SPECS[name].requires_approval)
+        ):
             raise ToolFailure(ToolErrorCode.INVALID_INPUT, "Write requires approval")
 
         input_model, output_model = TOOL_IO[name]

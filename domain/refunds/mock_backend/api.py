@@ -6,9 +6,9 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from hmac import compare_digest
 from pathlib import Path
-from sqlite3 import Connection, Row
+from sqlite3 import Connection
 from threading import Lock
-from typing import Annotated, Iterator, Literal, NoReturn
+from typing import Annotated, Callable, Iterator, Literal, NoReturn, TypeVar
 from uuid import uuid4
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field, TypeAdapter
 
 from core.config import Settings
 from core.contracts import Contract, ToolError, ToolErrorCode
+from core.tools.authorization import fingerprint
 from domain.refunds.contracts import (
     EmailReceipt,
     EscalationReason,
@@ -75,18 +76,47 @@ def _exists(conn: Connection, query: str, entity_id: str, resource: str) -> None
         _not_found(resource)
 
 
-def _refund_receipt(row: Row) -> RefundReceipt:
-    return RefundReceipt(**dict(row), status="succeeded")
+Receipt = TypeVar("Receipt", bound=Contract)
+
+
+def _idempotent(
+    conn: Connection, action: str, body: Contract, key: str,
+    receipt_type: type[Receipt], write: Callable[[], Receipt],
+) -> Receipt:
+    """Bind a key globally to one action, payload, and original receipt in the write transaction."""
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS write_idempotency (
+            key TEXT PRIMARY KEY, action TEXT NOT NULL,
+            fingerprint TEXT NOT NULL, receipt TEXT NOT NULL
+        )
+    """)
+    arguments = body.model_dump(mode="json")
+    if isinstance(body, _RefundBody):
+        numerator, denominator = body.amount.as_integer_ratio()
+        arguments["amount"] = [numerator, denominator]
+    digest = fingerprint(arguments)
+    row = conn.execute(
+        "SELECT action, fingerprint, receipt FROM write_idempotency WHERE key=?", (key,),
+    ).fetchone()
+    if row is not None:
+        if row["action"] != action or row["fingerprint"] != digest:
+            _error(409, ToolErrorCode.CONFLICT, "Idempotency key is bound to a different write")
+        return receipt_type.model_validate_json(row["receipt"])
+
+    legacy = conn.execute("""
+        SELECT 1 FROM refunds WHERE idempotency_key=?
+        UNION ALL SELECT 1 FROM emails WHERE idempotency_key=?
+        UNION ALL SELECT 1 FROM tickets WHERE idempotency_key=?
+    """, (key, key, key)).fetchone()
+    if legacy is not None:
+        _error(409, ToolErrorCode.CONFLICT, "Legacy idempotency key cannot be verified")
+    receipt = write()
+    conn.execute("INSERT INTO write_idempotency VALUES (?, ?, ?, ?)",
+                 (key, action, digest, receipt.model_dump_json()))
+    return receipt
 
 
 def _issue_refund(conn: Connection, body: _RefundBody, key: str) -> RefundReceipt:
-    replay = conn.execute(
-        "SELECT refund_id, order_id, amount, issued_at, idempotency_key "
-        "FROM refunds WHERE idempotency_key=?", (key,),
-    ).fetchone()
-    if replay is not None:
-        return _refund_receipt(replay)
-
     order = repository.get_order(conn, body.order_id)
     if order is None:
         _not_found("Order")
@@ -210,16 +240,12 @@ def create_app(db_path: str | Path, settings: Settings) -> FastAPI:
     @app.post("/refunds", dependencies=[inject("refunds")])
     def refund(body: _RefundBody, idempotency_key: IdempotencyKey) -> RefundReceipt:
         with transaction() as conn:
-            return _issue_refund(conn, body, idempotency_key)
+            return _idempotent(conn, "issue_refund", body, idempotency_key, RefundReceipt,
+                               lambda: _issue_refund(conn, body, idempotency_key))
 
     @app.post("/emails", dependencies=[inject("emails")])
     def email(body: _EmailBody, idempotency_key: IdempotencyKey) -> EmailReceipt:
-        with transaction() as conn:
-            row = conn.execute(
-                "SELECT message_id, status FROM emails WHERE idempotency_key=?", (idempotency_key,),
-            ).fetchone()
-            if row is not None:
-                return EmailReceipt(**dict(row))
+        def write(conn: Connection) -> EmailReceipt:
             _exists(conn, "SELECT 1 FROM customers WHERE customer_id=?", body.customer_id, "Customer")
             receipt = EmailReceipt(message_id=str(uuid4()), status="queued")
             conn.execute(
@@ -230,14 +256,13 @@ def create_app(db_path: str | Path, settings: Settings) -> FastAPI:
             )
             return receipt
 
+        with transaction() as conn:
+            return _idempotent(conn, "send_customer_email", body, idempotency_key, EmailReceipt,
+                               lambda: write(conn))
+
     @app.post("/tickets", dependencies=[inject("tickets")])
     def ticket(body: _TicketBody, idempotency_key: IdempotencyKey) -> TicketReceipt:
-        with transaction() as conn:
-            row = conn.execute(
-                "SELECT ticket_id FROM tickets WHERE idempotency_key=?", (idempotency_key,),
-            ).fetchone()
-            if row is not None:
-                return TicketReceipt(ticket_id=row["ticket_id"], status="open")
+        def write(conn: Connection) -> TicketReceipt:
             receipt = TicketReceipt(ticket_id=str(uuid4()), status="open")
             conn.execute(
                 "INSERT INTO tickets (ticket_id, request_id, summary, reasons, priority, "
@@ -247,6 +272,10 @@ def create_app(db_path: str | Path, settings: Settings) -> FastAPI:
                  idempotency_key, datetime.now(timezone.utc).isoformat()),
             )
             return receipt
+
+        with transaction() as conn:
+            return _idempotent(conn, "create_escalation_ticket", body, idempotency_key, TicketReceipt,
+                               lambda: write(conn))
 
     @app.post("/admin/faults", status_code=204)
     def configure_fault(fault: _Fault) -> None:
