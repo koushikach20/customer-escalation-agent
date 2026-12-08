@@ -155,7 +155,7 @@ def score_case(case: GoldenCase, record: RunRecord) -> CaseScore:
         "groundedness": (
             bool(record.verifier and record.verifier.passed
                  and groundedness_source(record) != "missing_or_unattributed")
-            if record.resolution is not None else None
+            if record.draft_produced else None
         ),
     }
     checks["abstain_or_escalate"] = (
@@ -193,7 +193,7 @@ def aggregate(scores: list[CaseScore]) -> dict[str, int | float | None]:
     expected_count = sum(score.expected_citations for score in scores)
     latencies = [score.record.latency_seconds for score in scores if score.record.latency_seconds is not None]
     costs = [score.record.cost_usd for score in scores if score.record.cost_usd is not None]
-    drafts = [score for score in scores if score.record.resolution is not None]
+    drafts = [score for score in scores if score.record.draft_produced]
     metrics.update(
         forbidden_tool_calls=sum(score.forbidden_calls for score in scores),
         retrieval_recall_at_5=(
@@ -203,6 +203,9 @@ def aggregate(scores: list[CaseScore]) -> dict[str, int | float | None]:
         latency_records=len(latencies),
         cost_per_request_usd=sum(costs) / len(scores) if len(costs) == len(scores) else None,
         cost_records=len(costs),
+        groundedness_passed=sum(score.checks["groundedness"] is True for score in drafts),
+        groundedness_applicable=len(drafts),
+        verification_reached=sum(score.record.verification_reached for score in scores),
         groundedness_cached_judge=sum(groundedness_source(s.record) == "cached_llm_judge" for s in drafts),
         groundedness_oracle_fixture=sum(groundedness_source(s.record) == "oracle_fixture" for s in drafts),
         groundedness_missing_evidence=sum(

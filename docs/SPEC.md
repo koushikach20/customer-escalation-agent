@@ -15,7 +15,7 @@ Support teams resolve refund and escalation requests by hand: read the complaint
 | Retrieves enterprise knowledge | Search over the client's documents with exact citations | Finds the damaged-goods rule and cites Refund Policy 2.1 |
 | Invokes external tools and APIs | Connectors to the client's systems, swappable for real ones | Looks up order, shipment and payment; later issues the refund |
 | Generates a structured response | A fixed output: decision, reasoning, sources, confidence, draft reply | Eligible, amount, reason, policy cited, reply drafted |
-| Human-in-the-loop approval | A pause where a person approves, rejects or edits risky actions | A manager approves before money moves or an email goes out |
+| Human-in-the-loop approval | A pause where a person approves, rejects or edits risky actions | An authorized human approves before money moves or a customer email goes out |
 | Hallucination checks | Verification that every claim has a source, otherwise "I don't know" | No policy covers the case, so it escalates |
 | Evaluation metrics | A test set and a quality report | Decision accuracy, citation accuracy, escalation rate, speed, cost |
 | Failure handling | Retries, fallbacks and human handover; nothing done twice | Payment system times out: retry, then hand over; no double refund |
@@ -106,7 +106,7 @@ flowchart TD
 4. **Draft resolution:** the model drafts a resolution that must pass schema validation.
 5. **Verify grounding:** check every claim against a policy clause or a tool result.
 6. **Approval gate:** pause for a person to approve, edit or reject.
-7. **Execute actions:** issue the refund, send the email, open tickets; every write carries an idempotency key.
+7. **Execute actions:** issue refunds and send customer emails only after human approval. The explicitly authorized escalation path may open low-risk internal tickets automatically. Every write carries an idempotency key and is audit logged.
 8. **Return response:** return the cited, structured response and write the audit log.
 
 ### 6.3 Graph states and failure paths
@@ -131,7 +131,7 @@ An approver edit re-validates the edited arguments and then proceeds to executio
 
 ## 7. Tools (Mock APIs)
 
-A tool is a function the agent is allowed to call. The model never touches a system directly: it asks for a call such as get\_order(4821), our code runs it against the mock backend (section 9), and the result goes back to the model. Read tools only look things up; write tools change something and sit behind the approval gate.
+A tool is a function the agent is allowed to call. The model never touches a system directly: it asks for a call such as get\_order(4821), our code runs it against the mock backend (section 9), and the result goes back to the model. Read tools only look things up. Refunds and customer emails require human approval before execution. The low-risk internal escalation ticket may run automatically through an explicitly authorized, narrowly scoped escalation path. That authorization applies only to ticket creation. All writes require idempotency protection and audit logging.
 
 | Tool | Type | Needs approval | Returns |
 | --- | --- | --- | --- |
@@ -330,7 +330,7 @@ Rules built into the schema, so a bad answer fails validation instead of reachin
 
 - Core and domain code live in separate folders so the domain can be swapped.
 - The evaluation set is written before the agent and re-run at each milestone.
-- Write tools are reachable only through the approval gate, enforced in code and not in the prompt.
+- Enforce write authorization in code. Refunds and customer emails must pass through the human approval gate before execution. The explicitly authorized internal escalation path may create low-risk tickets automatically and cannot authorize refunds or customer emails. All writes require idempotency protection and audit logging.
 - Secrets stay in environment variables, never in the repo.
 - README, architecture document and evaluation report are written as the work progresses.
 - The LLM-call cap in evaluation runs is enforced at the provider HTTP transport for the supported adapters (Gemini and Groq), backed by an import-guard test. It is not network-level isolation.

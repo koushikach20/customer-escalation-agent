@@ -4,8 +4,8 @@ from typing import Any, Literal, Protocol
 
 from pydantic import Field
 
-from core.contracts import Contract, PolicyCitation, VerifierReport
-from domain.refunds.contracts import Resolution, ResolveStatus
+from core.contracts import AuditEvent, Contract, PolicyCitation, ToolResult, VerifierReport
+from domain.refunds.contracts import ParsedIntent, Resolution, ResolveStatus
 from domain.refunds.golden import GoldenCase
 
 
@@ -16,6 +16,10 @@ class ToolCall(Contract):
     ok: bool
     error_mode: Literal["timeout", "unavailable", "down"] | None = None
     retry_delay_seconds: float = Field(default=0, ge=0, allow_inf_nan=False)
+    call_id: str | None = None
+    attempt: int | None = None
+    error_code: str | None = None
+    latency_seconds: float | None = None
     args: dict[str, Any] | None = None
     data: dict[str, Any] | None = None
 
@@ -29,6 +33,34 @@ class ProviderAttempt(Contract):
     error_mode: Literal["timeout", "unavailable", "down"] | None = None
 
 
+class LogicalToolCall(ToolResult):
+    """A final tool result and the number of settled attempts for its call ID."""
+
+    attempt_count: int
+
+
+class ProviderUsage(Contract):
+    """Available usage from one adapter request or cache hit."""
+
+    provider: str
+    model: str
+    stage: str
+    purpose: str
+    role: Literal["primary", "fallback"]
+    dispatched: bool
+    outcome: str
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    total_tokens: int | None = None
+
+
+class RankedPolicyHit(PolicyCitation):
+    """Retrieved clause identity with its rank and raw fusion score."""
+
+    rank: int
+    score: float
+
+
 class RunRecord(Contract):
     """One agent run with retrieval hits in rank order and latency excluding human wait."""
 
@@ -37,6 +69,16 @@ class RunRecord(Contract):
     resolution: Resolution | dict[str, Any] | None = None
     status: ResolveStatus
     tools_called: list[ToolCall] = Field(default_factory=list)
+    logical_tool_calls: list[LogicalToolCall] = Field(default_factory=list)
+    ranked_policy_hits: list[RankedPolicyHit] = Field(default_factory=list)
+    parsed_intent: ParsedIntent | None = None
+    draft_produced: bool = False
+    verification_reached: bool = False
+    provider_usage: list[ProviderUsage] = Field(default_factory=list)
+    graph_latency_seconds: float | None = None
+    case_execution_seconds: float | None = None
+    post_response_cleanup_seconds: float | None = None
+    audit_events: list[AuditEvent] = Field(default_factory=list)
     verifier: VerifierReport | None = None
     verifier_source: Literal["cached_llm_judge", "oracle_fixture"] | None = None
     verifier_cache_key: str | None = Field(default=None, min_length=1)

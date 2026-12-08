@@ -205,9 +205,11 @@ def test_step_limit_escalates(limit: int) -> None:
     assert calls[-1][0] == "create_escalation_ticket"
 
 
-def test_empty_retrieval_retries_then_escalates() -> None:
+def test_empty_retrieval_retries_and_preserves_missing_information() -> None:
+    """Ask for a known missing detail when the successful search returns no hits."""
     state, _, calls = _run("S3", empty_policy=True)
-    assert state["resolution"].escalation_reasons == ["policy_silent"]
+    assert state["resolution"].decision == "needs_info"
+    assert state["resolution"].missing_info == CASES["S3"].expected.missing_info
     assert [name for name, _ in calls].count("search_policy") == 3
     assert state["retry_counts"]["gather_evidence"]["search_policy"] == 2
 
