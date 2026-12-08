@@ -24,6 +24,8 @@ class Settings(BaseModel):
     checkpoint_db: Path = Path(".cache/checkpoints.db")
     audit_db: Path = Path(".cache/audit.db")
     chroma_dir: Path = Path(".chroma")
+    eval_retrieval_warmup_timeout_seconds: float = Field(default=120, gt=0, allow_inf_nan=False)
+    eval_token_rates_json: str = "{}"
     embedding_model: str = "sentence-transformers/all-MiniLM-L6-v2"
 
     @classmethod

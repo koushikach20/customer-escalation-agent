@@ -4,23 +4,26 @@ from asyncio import to_thread
 from collections import Counter
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
-from datetime import datetime
-from inspect import isawaitable
+from datetime import datetime, timedelta
+from inspect import isawaitable, iscoroutinefunction
 from typing import Any
 
 from core.contracts import (
-    AuditEvent, AuditEventType, ToolErrorCode, ToolEvidence, ToolKind, ToolResult, utcnow,
+    ApprovalRequest, AuditEvent, AuditEventType, ToolErrorCode, ToolEvidence, ToolKind, ToolResult, VerifierReport, utcnow,
 )
 from core.llm.base import JSONProvider, LLMAttempt, LLMClient, observe_llm_attempts
-from core.llm.errors import LLMInvalidOutput, LLMUnavailable
+from core.llm.errors import LLMInvalidOutput, LLMRateLimited, LLMUnavailable
 from core.llm.router import FallbackLLM
 from core.tools.executor import ToolCallable, ToolExecutor, ToolFailure
 from domain.refunds.contracts import (
     TOOL_IO, TOOL_SPECS, CreateTicketIn, Decision, EscalationReason, GetRefundHistoryOut,
-    Order, ParsedIntent, ReasonCode, RequestType, Resolution, SearchPolicyOut, Urgency,
+    Order, ParsedIntent, ReasonCode, RequestType, Resolution, ResolveStatus, SearchPolicyOut, Urgency,
 )
 
+from domain.refunds.risk_policy import APPROVAL_TTL_HOURS, ApproverRole, required_approver
+
 from agent.prompts import load_parse_prompt
+from agent.resolution import applicable_policy_hits, check_grounding, generate_draft
 from agent.state import AgentState
 
 _EMPTY_POLICY = "No matching policy clauses"
@@ -34,13 +37,14 @@ class GraphDeps:
 
     llm: LLMClient
     toolbox: Mapping[str, ToolCallable]
-    retriever: Callable[[str, int], SearchPolicyOut]
+    retriever: Callable[[str, int], SearchPolicyOut | Awaitable[SearchPolicyOut]]
     hard_escalation_reasons: Callable[
         [ParsedIntent, GetRefundHistoryOut | None, datetime, float | None], list[EscalationReason]
     ]
     executor: ToolExecutor = field(default_factory=ToolExecutor)
     now: Callable[[], datetime] = utcnow
     step_limit: int = 8
+    judge: LLMClient | None = None
 
 
 def _audit(
@@ -123,7 +127,10 @@ def _checked_tool(name: str, tool: ToolCallable) -> ToolCallable:
     async def checked(**kwargs: Any) -> dict[str, Any]:
         authorization = {"approved": kwargs.pop("approved")} if name == _TICKET_TOOL else {}
         validated = input_model.model_validate(kwargs).model_dump(mode="json")
-        raw = await to_thread(tool, **validated, **authorization)
+        if iscoroutinefunction(tool):
+            raw = await tool(**validated, **authorization)
+        else:
+            raw = await to_thread(tool, **validated, **authorization)
         if isawaitable(raw):
             raw = await raw
         return output_model.model_validate(raw).model_dump(mode="json")
@@ -164,9 +171,19 @@ async def _run_read(
     if spec.kind is not ToolKind.READ:
         raise PermissionError("Evidence gathering only accepts read tools")
 
-    def search_policy(query: str, top_k: int) -> dict[str, Any]:
-        hits = deps.retriever(query, top_k)
-        if not hits.hits:
+    search_attempts = 0
+
+    async def search_policy(query: str, top_k: int) -> dict[str, Any]:
+        nonlocal search_attempts
+        search_attempts += 1
+        retry_empty = search_attempts <= spec.max_retries
+        if iscoroutinefunction(deps.retriever):
+            received = await deps.retriever(query, top_k)
+        else:
+            received = await to_thread(deps.retriever, query, top_k)
+        hits = await received if isawaitable(received) else received
+        # Use the executor's backoff, then retain an empty result as a successful read.
+        if not hits.hits and retry_empty:
             raise ToolFailure(ToolErrorCode.UNAVAILABLE, _EMPTY_POLICY)
         return hits.model_dump(mode="json")
 
@@ -205,12 +222,10 @@ async def gather_evidence(state: AgentState, deps: GraphDeps) -> AgentState:
     policy = await _run_read(state, deps, "search_policy", {"query": query})
     if policy.ok:
         state["policy_hits"] = SearchPolicyOut.model_validate(policy.data).hits
-    elif policy.error and policy.error.message == _EMPTY_POLICY:
-        _add_reasons(state, EscalationReason.POLICY_SILENT)
     else:
         _add_reasons(state, EscalationReason.TOOL_FAILURE)
     _audit(state, AuditEventType.POLICY_RETRIEVED, node="gather_evidence", call_id=policy.call_id,
-           hit_count=len(state.get("policy_hits", [])))
+           ok=policy.ok, hit_count=len(state.get("policy_hits", [])))
 
     customer_id = intent.customer_id
     if intent.order_id:
@@ -253,6 +268,12 @@ def hard_rule_check(state: AgentState, deps: GraphDeps) -> AgentState:
     _add_reasons(state, *reasons)
     if reasons:
         _audit(state, AuditEventType.ESCALATED, node="hard_rule_check", reasons=reasons)
+    elif (not state.get("escalation_reasons") and not state.get("missing_info")
+          and not applicable_policy_hits(state)):
+        _add_reasons(state, EscalationReason.POLICY_SILENT)
+        _audit(state, AuditEventType.ESCALATED, node="hard_rule_check",
+               reason=EscalationReason.POLICY_SILENT.value,
+               retrieved_hits=len(state.get("policy_hits", [])), applicable_hits=0)
     else:
         # The current audit contract has no general node-completed event.
         _audit(state, AuditEventType.INTENT_PARSED, node="hard_rule_check", reasons=[])
@@ -265,9 +286,17 @@ async def escalate(state: AgentState, deps: GraphDeps) -> AgentState:
     request = state["request"]
     intent = state.get("parsed_intent")
     reasons = state["escalation_reasons"]
+    failures = ", ".join(
+        f"{result.tool} {result.error.code.value}"
+        for result in state.get("tool_results", {}).values() if result.error
+    )
+    identifiers = " ".join(filter(None, (
+        intent.order_id if intent else None, intent.customer_id if intent else None, request.customer_id,
+    )))
     ticket = CreateTicketIn(
         request_id=request.request_id,
-        summary=f"Review request {request.request_id}. Customer text: {request.text}"[:1000],
+        summary=(f"Review request {request.request_id}. IDs: {identifiers}. Failures: {failures}. "
+                 f"Customer text: {request.text}")[:1000],
         reasons=reasons,
         priority=intent.urgency if intent else Urgency.NORMAL,
         idempotency_key=f"escalation:{request.request_id}",
@@ -277,8 +306,14 @@ async def escalate(state: AgentState, deps: GraphDeps) -> AgentState:
         _add_reasons(state, EscalationReason.TOOL_FAILURE)
     _audit(state, AuditEventType.ESCALATED, node="escalate", reasons=state["escalation_reasons"],
            ticket_call_id=result.call_id, ticket_created=result.ok)
-    return complete(state, Decision.ESCALATE,
-                    "Escalation ticket created." if result.ok else "Human review needed. Ticket creation failed.")
+    reasoning = "Escalation ticket created." if result.ok else "Human review needed. Ticket creation failed."
+    draft = state.get("resolution")
+    report = state.get("verifier")
+    if draft and report and report.passed and draft.decision == Decision.ESCALATE:
+        reasoning = f"{draft.reasoning} {reasoning}"
+    elif EscalationReason.POLICY_SILENT in reasons:
+        reasoning = f"The retrieved policy does not provide enough evidence to decide. {reasoning}"
+    return complete(state, Decision.ESCALATE, reasoning)
 
 
 def needs_info(state: AgentState) -> AgentState:
@@ -294,12 +329,21 @@ def complete(state: AgentState, decision: Decision, reasoning: str) -> AgentStat
     """Build the terminal resolution and record the response."""
     state = state.copy()
     intent = state.get("parsed_intent")
+    state["status"] = ResolveStatus.ESCALATED if decision == Decision.ESCALATE else ResolveStatus.COMPLETED
+    state["approver"] = None
+    draft = state.get("resolution")
+    report = state.get("verifier")
+    citations = (
+        draft.policy_citations
+        if draft and report and report.passed and draft.decision == decision
+        else [hit.citation() for hit in applicable_policy_hits(state)]
+    )
     state["resolution"] = Resolution(
         request_id=state["request"].request_id,
         intent=intent.request_type if intent else RequestType.ESCALATION,
         decision=decision,
         reasoning=reasoning,
-        policy_citations=[hit.citation() for hit in state.get("policy_hits", [])],
+        policy_citations=citations,
         tool_evidence=[
             ToolEvidence(tool=result.tool, call_id=result.call_id)
             for result in state.get("tool_results", {}).values()
@@ -314,16 +358,87 @@ def complete(state: AgentState, decision: Decision, reasoning: str) -> AgentStat
     return state
 
 
-def draft_resolution(state: AgentState) -> AgentState:
-    """Reserve the draft step for the next graph task."""
-    raise NotImplementedError("Draft resolution is not implemented")
+def draft_resolution(state: AgentState, deps: GraphDeps) -> AgentState:
+    """Draft a resolution or escalate after exhausted schema or provider attempts."""
+    state = state.copy()
+    state["approver"] = None
+    try:
+        resolution = generate_draft(state, deps.llm, deps.now())
+    except (LLMInvalidOutput, LLMUnavailable) as error:
+        if isinstance(error, LLMInvalidOutput):
+            state["draft_produced"] = True
+        reason = (EscalationReason.UNGROUNDED_OUTPUT if isinstance(error, LLMInvalidOutput)
+                  else EscalationReason.TOOL_FAILURE)
+        _add_reasons(state, reason)
+        _audit(state, AuditEventType.TOOL_FAILED, node="draft_resolution", error=type(error).__name__)
+        return state
+
+    state["resolution"] = resolution
+    state["draft_produced"] = True
+    roles = [
+        required_approver(action.tool, resolution.amount)
+        for action in resolution.proposed_actions
+    ]
+    if ApproverRole.MANAGER in roles:
+        state["approver"] = ApproverRole.MANAGER.value
+    elif ApproverRole.SUPPORT_AGENT in roles:
+        state["approver"] = ApproverRole.SUPPORT_AGENT.value
+    return state
 
 
-def verify_grounding(state: AgentState) -> AgentState:
-    """Reserve the verification step for the next graph task."""
-    raise NotImplementedError("Verify grounding is not implemented")
+def verify_grounding(state: AgentState, deps: GraphDeps) -> AgentState:
+    """Verify the draft and allow one redraft before escalating."""
+    state = state.copy()
+    try:
+        report, key, provider = check_grounding(state, deps.judge or deps.llm, deps.now())
+    except (LLMInvalidOutput, LLMUnavailable) as error:
+        report = VerifierReport(passed=False, groundedness_score=0,
+                                unsupported_claims=["Groundedness judge failed."])
+        key = provider = None
+        _audit(state, AuditEventType.TOOL_FAILED, node="verify_grounding", error=type(error).__name__)
+        if isinstance(error, LLMRateLimited):
+            _add_reasons(state, EscalationReason.UNGROUNDED_OUTPUT)
+    state["verification_reached"] = True
+    state["verifier"] = report
+    state["verifier_cache_key"] = key
+    _audit(state, AuditEventType.VERIFIER_RESULT, node="verify_grounding",
+           passed=report.passed, score=report.groundedness_score, provider=provider,
+           unsupported_claims=report.unsupported_claims)
+    if report.passed:
+        resolution = state["resolution"]
+        if resolution.decision == Decision.ESCALATE:
+            _add_reasons(state, *resolution.escalation_reasons)
+        elif resolution.decision == Decision.ELIGIBLE:
+            _add_reasons(state, *deps.hard_escalation_reasons(
+                state["parsed_intent"], state.get("refund_history"), deps.now(), resolution.amount,
+            ))
+    elif state.get("redraft"):
+        _add_reasons(state, EscalationReason.UNGROUNDED_OUTPUT)
+    else:
+        state["redraft"] = True
+    return state
 
 
-def approval_gate(state: AgentState) -> AgentState:
-    """Reserve the human approval step for the next graph task."""
-    raise NotImplementedError("Human approval gate is not implemented")
+def approval_gate(state: AgentState, deps: GraphDeps) -> AgentState:
+    """Record the pending approval or return a no-action resolution."""
+    state = state.copy()
+    resolution = state["resolution"]
+    state["status"] = ResolveStatus.COMPLETED
+    if resolution.requires_approval:
+        action = next(
+            action for action in resolution.proposed_actions
+            if required_approver(action.tool, resolution.amount) == state["approver"]
+        )
+        now = deps.now()
+        approval = ApprovalRequest(
+            request_id=resolution.request_id, tool=action.tool, args=action.args,
+            risk_summary=resolution.reasoning, required_role=state["approver"],
+            created_at=now, expires_at=now + timedelta(hours=APPROVAL_TTL_HOURS),
+        )
+        state["approval"] = approval
+        state["status"] = ResolveStatus.PENDING_APPROVAL
+        _audit(state, AuditEventType.APPROVAL_REQUESTED, node="approval_gate",
+               approval_id=approval.approval_id, role=approval.required_role)
+    _audit(state, AuditEventType.RESPONSE_RETURNED, node="approval_gate",
+           decision=resolution.decision.value, status=state["status"].value)
+    return state

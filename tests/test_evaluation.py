@@ -95,12 +95,13 @@ def test_invalid_payload_is_scored() -> None:
 
 
 def test_oracle_scores_perfectly_on_all_cases(tmp_path: Path) -> None:
-    scores, budget_exceeded = run_evaluation(OracleAgent(), load_golden(), max_llm_calls=0)
+    batch = run_evaluation(OracleAgent(), load_golden(), max_llm_calls=0)
+    scores = batch.scores
     assert len(scores) == 47
     assert all(
         value for score in scores for value in score.checks.values() if value is not None
     )
-    summary, path, passed = write_reports(scores, "oracle", tmp_path, budget_exceeded)
+    summary, path, passed = write_reports(batch, "oracle", tmp_path)
     report = json.loads(path.read_text(encoding="utf-8"))
     assert passed and report["overall"]["decision_accuracy"] == 1
     assert report["overall"]["failure_handling"] == 1
@@ -111,9 +112,9 @@ def test_oracle_scores_perfectly_on_all_cases(tmp_path: Path) -> None:
 
 
 def test_null_agent_misses_targets() -> None:
-    scores, budget_exceeded = run_evaluation(NullAgent(), load_golden())
-    assert not budget_exceeded
-    missed = missed_targets(aggregate(scores))
+    batch = run_evaluation(NullAgent(), load_golden())
+    assert all(attempt.execution_status == "completed" for attempt in batch.attempts)
+    missed = missed_targets(aggregate(batch.scores))
     assert {"decision_accuracy", "required_tools", "failure_handling"} <= set(missed)
 
 
@@ -139,11 +140,11 @@ def test_call_budget_blocks_dispatch_inside_a_case() -> None:
 
     cases = select_cases(["S1", "S2", "G45"], Category.NORMAL)
     assert [case.id for case in cases] == ["S1", "S2"]
-    scores, budget_exceeded = run_evaluation(MeteredOracle(), cases, max_llm_calls=1)
-    assert budget_exceeded
-    assert [score.case_id for score in scores] == ["S1"]
+    batch = run_evaluation(MeteredOracle(), cases, max_llm_calls=1)
+    assert [attempt.case.id for attempt in batch.attempts] == ["S1"]
+    assert batch.attempts[0].execution_status == "interrupted"
     assert dispatched == ["primary"]
-    assert scores[0].record.llm_calls == 1
+    assert batch.attempts[0].record.llm_calls == 1
 
 
 def test_call_budget_is_shared_between_cases() -> None:
@@ -155,18 +156,19 @@ def test_call_budget_is_shared_between_cases() -> None:
             return super().run(case)
 
     cases = select_cases(["S1", "S2"], None)
-    scores, blocked = run_evaluation(MeteredOracle(), cases, max_llm_calls=1)
-    assert blocked
+    batch = run_evaluation(MeteredOracle(), cases, max_llm_calls=1)
+    assert batch.attempts[-1].execution_status == "interrupted"
     assert dispatched == ["S1"]
-    assert [score.record.llm_calls for score in scores] == [1, 0]
+    assert [attempt.record.llm_calls for attempt in batch.attempts] == [1, 0]
 
 
 def test_category_failure_fails_report_when_overall_targets_pass(tmp_path: Path) -> None:
-    scores, _ = run_evaluation(OracleAgent(), load_golden())
+    batch = run_evaluation(OracleAgent(), load_golden())
+    scores = batch.scores
     ambiguous = next(score for score in scores if score.category == Category.AMBIGUOUS)
     ambiguous.checks["decision_accuracy"] = False
     assert missed_targets(aggregate(scores)) == []
-    summary, path, passed = write_reports(scores, "oracle", tmp_path, False)
+    summary, path, passed = write_reports(batch, "oracle", tmp_path)
     report = json.loads(path.read_text(encoding="utf-8"))
     assert not passed
     assert report["category_verdicts"]["ambiguous"] == {

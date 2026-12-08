@@ -59,7 +59,13 @@ def _after_risk(state: AgentState) -> str:
     return "needs_info" if state.get("missing_info") else "draft_resolution"
 
 
-def _after_stub(next_node: str) -> Callable[[AgentState], str]:
+def _after_verify(state: AgentState) -> str:
+    if state.get("escalation_reasons"):
+        return "escalate"
+    return "approval_gate" if state["verifier"].passed else "draft_resolution"
+
+
+def _after_work(next_node: str) -> Callable[[AgentState], str]:
     def route(state: AgentState) -> str:
         return "escalate" if state.get("escalation_reasons") else next_node
 
@@ -79,9 +85,9 @@ def build_graph(deps: GraphDeps) -> CompiledStateGraph:
         "parse_intent": parse,
         "gather_evidence": lambda state: gather_evidence(state, deps),
         "hard_rule_check": lambda state: hard_rule_check(state, deps),
-        "draft_resolution": draft_resolution,
-        "verify_grounding": verify_grounding,
-        "approval_gate": approval_gate,
+        "draft_resolution": lambda state: to_thread(draft_resolution, state, deps),
+        "verify_grounding": lambda state: to_thread(verify_grounding, state, deps),
+        "approval_gate": lambda state: approval_gate(state, deps),
     }
     for name, node in work.items():
         graph.add_node(name, _bounded(node, name, deps.step_limit))
@@ -101,10 +107,12 @@ def build_graph(deps: GraphDeps) -> CompiledStateGraph:
     )
     for name, next_node in (
         ("draft_resolution", "verify_grounding"),
-        ("verify_grounding", "approval_gate"),
         ("approval_gate", END),
     ):
-        graph.add_conditional_edges(name, _after_stub(next_node), ["escalate", next_node])
+        graph.add_conditional_edges(name, _after_work(next_node), ["escalate", next_node])
+    graph.add_conditional_edges(
+        "verify_grounding", _after_verify, ["escalate", "approval_gate", "draft_resolution"],
+    )
     graph.add_edge("needs_info", END)
     graph.add_edge("escalate", END)
     return graph.compile()

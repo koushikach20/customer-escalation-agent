@@ -20,6 +20,18 @@ _attempt_observer: ContextVar[Callable[[LLMAttempt], None] | None] = ContextVar(
     "llm_attempt_observer", default=None,
 )
 
+_schema_repair_enabled: ContextVar[bool] = ContextVar("llm_schema_repair_enabled", default=True)
+
+
+@contextmanager
+def defer_schema_repair() -> Iterator[None]:
+    """Allow a graph node to enforce a repair limit across provider calls."""
+    token = _schema_repair_enabled.set(False)
+    try:
+        yield
+    finally:
+        _schema_repair_enabled.reset(token)
+
 
 @contextmanager
 def observe_llm_attempts(observer: Callable[[LLMAttempt], None]) -> Iterator[None]:
@@ -50,11 +62,29 @@ class LLMResponse:
     total_tokens: int | None = None
 
 
+_usage_observer: ContextVar[
+    Callable[[str, str, str, LLMResponse | None, str | None], None] | None
+] = ContextVar("llm_usage_observer", default=None)
+
+
+@contextmanager
+def observe_provider_usage(
+    observer: Callable[[str, str, str, LLMResponse | None, str | None], None],
+) -> Iterator[None]:
+    """Observe provider responses, failures and cache hits without changing dispatch."""
+    token = _usage_observer.set(observer)
+    try:
+        yield
+    finally:
+        _usage_observer.reset(token)
+
+
 @dataclass(frozen=True, kw_only=True)
 class LLMResult(LLMResponse, Generic[ModelT]):
     """A validated model and the response that produced it."""
 
     parsed: ModelT
+    cache_key: str | None = None
 
     @classmethod
     def validate(cls, response: LLMResponse, schema: type[ModelT]) -> "LLMResult[ModelT]":
@@ -93,11 +123,13 @@ class JSONProvider(ABC):
     ) -> LLMResult[ModelT]:
         """Request JSON and repair a validation failure at most once."""
         schema_json = json.dumps(schema.model_json_schema(), sort_keys=True)
+        key = None
         if self._cache is not None:
             key = self._cache.key(self.provider, self.model, system, user, schema_json, temperature)
             cached = self._cache.get(key, schema)
             if cached is not None:
-                return cached
+                self._observe_usage("cache", cached)
+                return replace(cached, cache_key=key)
 
         instructions = f"{system}\n\nReturn only a JSON object matching this schema:\n{schema_json}"
         started = perf_counter()
@@ -105,12 +137,12 @@ class JSONProvider(ABC):
         try:
             result = LLMResult.validate(response, schema)
         except ValidationError as error:
-            if not self._repair:
+            if not self._repair or not _schema_repair_enabled.get():
                 raise LLMInvalidOutput(response) from error
             details = error.json(include_input=False, include_context=False, include_url=False)
             repair = f"{instructions}\nYour previous output failed validation. Fix these errors:\n{details}"
             report_llm_attempt("schema_repair")
-            repaired = self._timed_request(repair, user, temperature, started)
+            repaired = self._timed_request(repair, user, temperature, started, purpose="schema_repair")
             response = replace(
                 repaired,
                 input_tokens=_sum_tokens(response.input_tokens, repaired.input_tokens),
@@ -123,13 +155,25 @@ class JSONProvider(ABC):
                 raise LLMInvalidOutput(response) from repair_error
         if self._cache is not None:
             self._cache.put(key, response)
-        return result
+        return replace(result, cache_key=key)
 
     def _timed_request(
-        self, system: str, user: str, temperature: float, started: float
+        self, system: str, user: str, temperature: float, started: float, *, purpose: str = "generate",
     ) -> LLMResponse:
-        response = self._request(system, user, temperature)
+        try:
+            response = self._request(system, user, temperature)
+        except Exception as error:
+            self._observe_usage(purpose, error=type(error).__name__)
+            raise
+        self._observe_usage(purpose, response)
         return replace(response, latency_ms=(perf_counter() - started) * 1000)
+
+
+    def _observe_usage(
+        self, purpose: str, response: LLMResponse | None = None, error: str | None = None,
+    ) -> None:
+        if (observer := _usage_observer.get()) is not None:
+            observer(self.provider, self.model, purpose, response, error)
 
 
 def _sum_tokens(first: int | None, second: int | None) -> int | None:

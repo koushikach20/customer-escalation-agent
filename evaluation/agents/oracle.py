@@ -84,6 +84,8 @@ class OracleAgent:
             status=status,
             approver=expected.approver,
             tools_called=calls,
+            draft_produced=True,
+            verification_reached=True,
             verifier=VerifierReport(passed=True, groundedness_score=1),
             verifier_source="oracle_fixture",
             provider=provider,

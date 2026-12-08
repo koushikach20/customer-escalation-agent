@@ -21,8 +21,6 @@ def main() -> int:
     parser.add_argument("--category", choices=[category.value for category in Category])
     parser.add_argument("--max-llm-calls", type=int)
     args = parser.parse_args()
-    if args.agent == "real":
-        parser.error("The real agent is not available yet.")
     if args.max_llm_calls is not None and args.max_llm_calls < 0:
         parser.error("--max-llm-calls must be non-negative.")
     try:
@@ -32,9 +30,19 @@ def main() -> int:
         )
     except ValueError as error:
         parser.error(str(error))
-    agent = OracleAgent() if args.agent == "oracle" else NullAgent()
-    scores, budget_exceeded = run_evaluation(agent, cases, args.max_llm_calls)
-    summary, path, passed = write_reports(scores, args.agent, ROOT / "results", budget_exceeded)
+    if args.agent == "real":
+        from core.config import Settings
+        from evaluation.agents.real import RealAgent
+
+        settings = Settings.from_env()
+        if not all((settings.gemini_api_key, settings.gemini_model,
+                    settings.groq_api_key, settings.groq_model)):
+            parser.error("Set Gemini and Groq API keys and model names for the live evaluation.")
+        agent = RealAgent(settings)
+    else:
+        agent = OracleAgent() if args.agent == "oracle" else NullAgent()
+    batch = run_evaluation(agent, cases, args.max_llm_calls)
+    summary, path, passed = write_reports(batch, args.agent, ROOT / "results")
     print(summary, end="")
     print(f"Results written to {path}")
     return 0 if passed else 1

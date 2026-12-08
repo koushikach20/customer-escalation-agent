@@ -2,9 +2,9 @@
 
 from typing_extensions import Required, TypedDict
 
-from core.contracts import AuditEvent, ToolResult
+from core.contracts import ApprovalRequest, AuditEvent, ToolResult, VerifierReport
 from domain.refunds.contracts import (
-    EscalationReason, GetRefundHistoryOut, ParsedIntent, PolicyHit, Resolution, ResolveRequest,
+    EscalationReason, GetRefundHistoryOut, ParsedIntent, PolicyHit, Resolution, ResolveRequest, ResolveStatus,
 )
 
 
@@ -24,3 +24,11 @@ class AgentState(TypedDict, total=False):
     provider_fallback_attempts: dict[str, int]
     resolution: Resolution
     audit_events: list[AuditEvent]
+    status: ResolveStatus
+    approver: str | None
+    approval: ApprovalRequest
+    verifier: VerifierReport
+    verifier_cache_key: str | None
+    redraft: bool
+    draft_produced: bool
+    verification_reached: bool
