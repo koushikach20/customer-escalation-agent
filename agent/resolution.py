@@ -3,6 +3,7 @@
 import json
 from contextvars import ContextVar
 from datetime import date, datetime, timedelta
+from decimal import Decimal
 from itertools import combinations
 from pathlib import Path
 from typing import Any
@@ -13,6 +14,7 @@ from agent.state import AgentState
 from core.contracts import ToolEvidence, VerifierReport
 from core.llm.base import LLMClient, defer_schema_repair
 from core.llm.errors import LLMInvalidOutput
+from core.tools.authorization import write_key
 from domain.refunds.contracts import (
     TOOL_IO, TOOL_SPECS, Decision, GetPaymentsOut, Order, PolicyHit, ProposedAction, ReasonCode,
     RequestType, Resolution, Shipment, ShipmentStatus,
@@ -52,10 +54,7 @@ class DraftResolution(Resolution):
             action = ProposedAction.model_validate(raw)
             if value.get("decision") != Decision.ELIGIBLE or action.tool not in _ACTIONS:
                 raise ValueError("Only eligible decisions can propose refund or email actions")
-            args = {**action.args, "idempotency_key": f"{state['request'].request_id}:{action.tool}"}
-            validated.append(ProposedAction(
-                tool=action.tool, args=TOOL_IO[action.tool][0].model_validate(args).model_dump(mode="json"),
-            ))
+            validated.append(bind_action(state["request"].request_id, action))
         if len({action.tool for action in validated}) != len(validated):
             raise ValueError("Each action tool may be proposed only once")
         if (
@@ -75,6 +74,17 @@ class DraftResolution(Resolution):
             "proposed_actions": validated,
             "requires_approval": any(TOOL_SPECS[action.tool].requires_approval for action in validated),
         }
+
+
+def bind_action(request_id: str, action: ProposedAction) -> ProposedAction:
+    """Normalize action arguments and derive the application-owned dispatch key."""
+    model = TOOL_IO[action.tool][0]
+    args = model.model_validate(
+        {**action.args, "idempotency_key": "temporary"},
+    ).model_dump(mode="json", exclude={"idempotency_key"})
+    return ProposedAction(tool=action.tool, args={
+        **args, "idempotency_key": write_key(request_id, action.tool, args),
+    })
 
 
 def _facts(state: AgentState) -> dict[str, dict[str, Any]]:
@@ -154,7 +164,22 @@ def _duplicate_amounts(facts: dict[str, dict[str, Any]], order: Order) -> set[fl
     }
 
 
-def _decision_errors(state: AgentState, resolution: Resolution) -> list[str]:
+def supports_item_refund(state: AgentState, resolution: Resolution) -> bool:
+    """Check the cited affected-item rule against recorded, undiscounted line totals."""
+    item_refund_reasons = {ReasonCode.DAMAGED, ReasonCode.WRONG_ITEM, ReasonCode.CHANGED_MIND}
+    if state["parsed_intent"].reason_code not in item_refund_reasons or resolution.amount is None:
+        return False
+    if not any(c.doc_id == "refund-amount-calculation" and c.section == "1.1"
+               for c in resolution.policy_citations):
+        return False
+    order = _order(_facts(state))
+    if not order:
+        return False
+    lines = [Decimal(str(item.unit_price)) * item.quantity for item in order.items]
+    return sum(lines) == Decimal(str(order.total_amount)) and Decimal(str(resolution.amount)) in lines
+
+
+def _decision_errors(state: AgentState, resolution: Resolution, *, human_edit: bool) -> list[str]:
     facts = _facts(state)
     order = _order(facts)
     errors = []
@@ -164,7 +189,18 @@ def _decision_errors(state: AgentState, resolution: Resolution) -> list[str]:
         allowed = duplicates if reason == ReasonCode.DUPLICATE_CHARGE else (
             {order.total_amount} if order else set()
         )
-        if resolution.amount not in allowed or (order and resolution.currency != order.currency):
+        supported = resolution.amount in allowed
+        if human_edit and order and any(a.tool == "issue_refund" for a in resolution.proposed_actions):
+            payments = GetPaymentsOut.model_validate(facts.get("get_payments", {"payments": []})).payments
+            paid = sum(Decimal(str(p.amount)) for p in payments if p.order_id == order.order_id
+                       and p.status in {"succeeded", "refunded"})
+            history = state.get("refund_history")
+            refunds = history.refunds if history else []
+            refunded = sum(Decimal(str(r.amount)) for r in refunds if r.order_id == order.order_id)
+            supported = (supported or supports_item_refund(state, resolution)) and (
+                0 < Decimal(str(resolution.amount)) <= min(Decimal(str(order.total_amount)), paid - refunded)
+            )
+        if not supported or (order and resolution.currency != order.currency):
             errors.append("The amount or currency does not match the order or a verified duplicate payment.")
     if resolution.decision == Decision.NOT_ELIGIBLE and duplicates and reason == ReasonCode.DUPLICATE_CHARGE:
         errors.append("The payment records establish a duplicate charge.")
@@ -188,7 +224,7 @@ def _decision_errors(state: AgentState, resolution: Resolution) -> list[str]:
 
 
 def check_grounding(
-    state: AgentState, llm: LLMClient, now: datetime,
+    state: AgentState, llm: LLMClient, now: datetime, *, human_edit: bool = False,
 ) -> tuple[VerifierReport, str | None, str | None]:
     """Run deterministic checks before asking the cached judge."""
     resolution = state["resolution"]
@@ -197,7 +233,7 @@ def check_grounding(
         (hit["doc_id"], hit["section"], hit["chunk_id"], hit["version"])
         for hit in payload["policy_hits"]
     }
-    errors = _decision_errors(state, resolution)
+    errors = _decision_errors(state, resolution, human_edit=human_edit)
     if any((cite.doc_id, cite.section, cite.chunk_id, cite.version) not in citations
            for cite in resolution.policy_citations):
         errors.append("A citation is absent from the applicable retrieved policy hits.")
@@ -208,6 +244,8 @@ def check_grounding(
     for action in draft["proposed_actions"]:
         action["args"].pop("idempotency_key", None)
     payload["resolution"] = draft
+    if human_edit:
+        payload["human_edited"] = True
     result = llm.generate_json(_JUDGE_PROMPT, json.dumps(payload, sort_keys=True), VerifierReport)
     report = result.parsed
     if report.groundedness_score < GROUNDING_MIN_SCORE:

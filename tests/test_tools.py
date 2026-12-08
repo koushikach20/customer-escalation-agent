@@ -9,6 +9,7 @@ import pytest
 
 from core.config import Settings
 from core.contracts import ToolResult
+from core.tools.authorization import WriteAuthorization
 from core.tools.executor import ToolExecutor, ToolFailure
 from domain.refunds.contracts import TOOL_IO, TOOL_SPECS
 from domain.refunds.mock_backend.api import create_app
@@ -82,7 +83,8 @@ async def run_tool(
     settings, transport = backend
     toolbox = build_toolbox(settings, transport=transport)
     spec = TOOL_SPECS[name].model_copy(update={"timeout_s": timeout})
-    return await ToolExecutor().run(spec, toolbox[name], arguments, approved=approved)
+    authorization = WriteAuthorization.bind(name, arguments, human=spec.requires_approval) if approved else None
+    return await ToolExecutor().run(spec, toolbox[name], arguments, approved=approved, authorization=authorization)
 
 
 @pytest.mark.parametrize("name, arguments, field, expected", [
@@ -161,19 +163,19 @@ def test_rejected_write_never_reaches_backend(
     assert not configured[1].requests
 
 
-@pytest.mark.parametrize("name, arguments, path", [
-    ("issue_refund", REFUND, "/refunds"),
+@pytest.mark.parametrize("name, arguments", [
+    ("issue_refund", REFUND),
     ("send_customer_email", {
         "customer_id": "C001", "subject": "Refund", "body": "Refund issued",
         "idempotency_key": "test-email",
-    }, "/emails"),
+    }),
     ("create_escalation_ticket", {
         "request_id": "req-1", "summary": "Review", "reasons": ["legal_threat"],
         "idempotency_key": "test-ticket",
-    }, "/tickets"),
+    }),
 ])
 def test_direct_write_requires_approval(
-    backend: BackendFactory, name: str, arguments: dict[str, Any], path: str,
+    backend: BackendFactory, name: str, arguments: dict[str, Any],
 ) -> None:
     """Require explicit approval even when calling a toolbox adapter directly."""
     settings, transport = backend()
@@ -184,9 +186,9 @@ def test_direct_write_requires_approval(
             await write(**arguments)
         assert not transport.requests
 
-        output = await write(**arguments, approved=True)
-        TOOL_IO[name][1].model_validate(output)
-        assert [request.url.path for request in transport.requests] == [path]
+        with pytest.raises(ToolFailure, match="Write requires approval"):
+            await write(**arguments, approved=True)
+        assert not transport.requests
 
     asyncio.run(exercise())
 

@@ -146,7 +146,7 @@ def test_fallback_reaches_pending_approval() -> None:
     assert state["resolution"].request_id == "request"
     assert {item.call_id for item in state["resolution"].tool_evidence} == set(state["tool_results"])
     assert state["resolution"].requires_approval
-    assert state["approval"].args["idempotency_key"] == "request:issue_refund"
+    assert state["approval"].args["idempotency_key"].startswith("request:issue_refund:")
     assert {result.tool for result in state["tool_results"].values()}.isdisjoint(
         {"issue_refund", "send_customer_email", "create_escalation_ticket"},
     )

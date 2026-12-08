@@ -4,16 +4,20 @@ from asyncio import to_thread
 from collections.abc import Awaitable, Callable
 from inspect import isawaitable
 
+from langchain_core.runnables import RunnableConfig
+from langchain_core.runnables.config import set_config_context
+from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 
+from agent.approval import approval_gate, wait_for_approval
 from agent.nodes import (
-    GraphDeps, approval_gate, draft_resolution, escalate, gather_evidence, hard_rule_check,
+    GraphDeps, draft_resolution, escalate, execute_actions, gather_evidence, hard_rule_check,
     needs_info, parse_intent, verify_grounding,
 )
 from agent.state import AgentState
-from core.contracts import AuditEvent, AuditEventType
-from domain.refunds.contracts import EscalationReason
+from core.contracts import ApprovalStatus, AuditEvent, AuditEventType
+from domain.refunds.contracts import EscalationReason, ResolveStatus
 
 _Work = Callable[[AgentState], AgentState | Awaitable[AgentState]]
 
@@ -72,7 +76,7 @@ def _after_work(next_node: str) -> Callable[[AgentState], str]:
     return route
 
 
-def build_graph(deps: GraphDeps) -> CompiledStateGraph:
+def build_graph(deps: GraphDeps, checkpointer: BaseCheckpointSaver | None = None) -> CompiledStateGraph:
     """Compile the async refund graph with injected services."""
     if deps.step_limit < 0:
         raise ValueError("step_limit must be nonnegative")
@@ -105,14 +109,40 @@ def build_graph(deps: GraphDeps) -> CompiledStateGraph:
     graph.add_conditional_edges(
         "hard_rule_check", _after_risk, ["escalate", "needs_info", "draft_resolution"],
     )
-    for name, next_node in (
-        ("draft_resolution", "verify_grounding"),
-        ("approval_gate", END),
-    ):
-        graph.add_conditional_edges(name, _after_work(next_node), ["escalate", next_node])
+    graph.add_conditional_edges(
+        "draft_resolution", _after_work("verify_grounding"), ["escalate", "verify_grounding"],
+    )
+    if checkpointer is None:
+        graph.add_conditional_edges("approval_gate", _after_work(END), ["escalate", END])
     graph.add_conditional_edges(
         "verify_grounding", _after_verify, ["escalate", "approval_gate", "draft_resolution"],
     )
+    if checkpointer is not None:
+        def wait(state: AgentState, config: RunnableConfig) -> AgentState:
+            # LangGraph's async runner does not propagate this context on Python 3.10.
+            with set_config_context(config) as context:
+                return context.run(wait_for_approval, state, deps)
+
+        graph.add_node("wait_for_approval", wait)
+
+        async def apply_actions(state: AgentState) -> AgentState:
+            return await execute_actions(state, deps)
+
+        graph.add_node("execute_actions", apply_actions)
+
+        def after_gate(state: AgentState) -> str:
+            if state.get("escalation_reasons"):
+                return "escalate"
+            return "wait_for_approval" if state["status"] == ResolveStatus.PENDING_APPROVAL else END
+
+        def after_decision(state: AgentState) -> str:
+            if state.get("escalation_reasons"):
+                return "escalate"
+            return END if state["approval"].status == ApprovalStatus.REJECTED else "execute_actions"
+
+        graph.add_conditional_edges("approval_gate", after_gate, ["escalate", "wait_for_approval", END])
+        graph.add_conditional_edges("wait_for_approval", after_decision, ["escalate", "execute_actions", END])
+        graph.add_conditional_edges("execute_actions", _after_work(END), ["escalate", END])
     graph.add_edge("needs_info", END)
     graph.add_edge("escalate", END)
-    return graph.compile()
+    return graph.compile(checkpointer=checkpointer)

@@ -32,3 +32,4 @@ class AgentState(TypedDict, total=False):
     redraft: bool
     draft_produced: bool
     verification_reached: bool
+    uncertain_action: str

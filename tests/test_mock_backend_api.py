@@ -93,9 +93,38 @@ def test_writes_replay(
     assert first.status_code == replay.status_code == 200
     assert first.json() == replay.json()
     assert model.model_validate(first.json()).status == status
+    changed = {
+        "refunds": {"reason_code": "duplicate_charge"},
+        "emails": {"body": "Different body"},
+        "tickets": {"summary": "Different request summary"},
+    }
+    with TestClient(create_app(db_path, Settings(mock_backend_api_key=KEY)), headers=HEADERS) as reopened:
+        repeat = {**body, "amount": "100.00"} if table == "refunds" else body
+        assert reopened.post(url, json=repeat, headers=headers).json() == first.json()
+        conflict = reopened.post(url, json={**body, **changed[table]}, headers=headers)
+        assert conflict.status_code == 409
+        assert conflict.json()["code"] == "conflict"
+        assert reopened.post(url, json=body, headers=headers).json() == first.json()
     with closing(repository.connect(str(db_path))) as conn:
         rows = conn.execute(f"SELECT * FROM {table} WHERE idempotency_key=?", ("test-write",))
         assert len(rows.fetchall()) == 1
+
+
+def test_idempotency_rejects_cross_action_and_legacy_replay(client: TestClient, db_path: Path) -> None:
+    headers = {"Idempotency-Key": "legacy-candidate"}
+    refund = client.post("/refunds", json=REFUND, headers=headers)
+    assert refund.status_code == 200
+    email = {"customer_id": "C001", "subject": "Refund", "body": "Approved"}
+    assert client.post("/emails", json=email, headers=headers).status_code == 409
+    with closing(repository.connect(str(db_path))) as conn, conn:
+        conn.execute("DROP TABLE write_idempotency")
+    result = client.post("/refunds", json=REFUND, headers=headers)
+    assert result.status_code == 409
+    assert "Legacy" in result.json()["message"]
+    with closing(repository.connect(str(db_path))) as conn:
+        refunds = conn.execute("SELECT count(*) FROM refunds WHERE idempotency_key=?", ("legacy-candidate",))
+        assert refunds.fetchone()[0] == 1
+        assert conn.execute("SELECT count(*) FROM emails").fetchone()[0] == 0
 
 
 def test_refund_balance(client: TestClient) -> None:

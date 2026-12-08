@@ -23,6 +23,7 @@ class Settings(BaseModel):
     llm_cache_dir: Path = Path(".cache/llm")
     checkpoint_db: Path = Path(".cache/checkpoints.db")
     audit_db: Path = Path(".cache/audit.db")
+    cors_origins: str = ""
     chroma_dir: Path = Path(".chroma")
     eval_retrieval_warmup_timeout_seconds: float = Field(default=120, gt=0, allow_inf_nan=False)
     eval_token_rates_json: str = "{}"
