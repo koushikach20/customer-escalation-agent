@@ -11,7 +11,7 @@ from core.contracts import ToolErrorCode, VerifierReport
 from core.tools.executor import ToolAttempt, ToolExecutor, ToolFailure
 from domain.refunds.contracts import TOOL_SPECS, Decision, PolicyHit, SearchPolicyOut
 from domain.refunds.golden import load_golden
-from domain.refunds.retrieval import build_index, load_retriever, search_policy
+from domain.refunds.retrieval import PRODUCTION_RANKING, build_index, load_retriever, search_policy
 from evaluation import policy_worker
 from evaluation.agents.null import NullAgent
 from evaluation.agents.oracle import OracleAgent
@@ -126,7 +126,7 @@ def test_reuse_preserves_ranked_hits_and_scores(tmp_path: Path, monkeypatch: pyt
     settings = Settings(chroma_dir=tmp_path / "index")
     build_index(settings, embed)
     query = "damaged item eligibility"
-    expected = search_policy(load_retriever(settings, embed), query, 5)
+    expected = search_policy(load_retriever(settings, embed), query, 5, ranking=PRODUCTION_RANKING)
     monkeypatch.setattr(policy_worker, "load_retriever", lambda config: load_retriever(config, embed))
     worker = PolicyWorker(lambda: policy_worker.build_policy_search(settings), warmup_timeout=5)
     try:

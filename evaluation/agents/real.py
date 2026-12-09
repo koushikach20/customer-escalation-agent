@@ -253,6 +253,8 @@ class RealAgent:
                 llm=llm,
                 toolbox=toolbox, executor=ToolExecutor(on_outcome=tool_attempts.append),
                 retriever=self._policy.query,
+                scoped_retriever=self._policy.query_scoped,
+                focused_retriever=self._policy.query_plan,
                 hard_escalation_reasons=hard_escalation_reasons,
                 now=lambda: seed.REF,
             ))

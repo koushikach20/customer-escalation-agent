@@ -2,7 +2,7 @@
 
 import asyncio
 from collections.abc import Callable
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 import pytest
@@ -29,6 +29,8 @@ def _run(
     case_id: str, *, timeout: bool = False, step_limit: int = 8, empty_policy: bool = False,
     llm_failure: bool = False, ticket_failure: bool = False,
     risk_flags: dict[str, Any] | None = None,
+    scoped: bool = False,
+    focused: bool = False,
 ) -> tuple[AgentState, FakeLLM, list[tuple[str, dict[str, Any]]]]:
     case = CASES[case_id]
     calls: list[tuple[str, dict[str, Any]]] = []
@@ -94,6 +96,14 @@ def _run(
             hits = [PolicyHit(doc_id="policy", section="1", chunk_id="policy:1", text="Policy", score=1)]
         return SearchPolicyOut(hits=[] if empty_policy else hits)
 
+    async def retrieve_scoped(query: str, top_k: int, placed_on: date | None) -> SearchPolicyOut:
+        calls.append(("policy_scope", {"placed_on": placed_on}))
+        return retrieve(query, top_k)
+
+    async def retrieve_focused(query: str, top_k: int, placed_on: date | None, focus: str) -> SearchPolicyOut:
+        calls.append(("policy_focus", {"placed_on": placed_on, "focus": focus}))
+        return retrieve(query, top_k)
+
     deps = GraphDeps(
         llm=FallbackLLM(primary, fallback, wait=lambda _: None),
         toolbox={
@@ -109,6 +119,8 @@ def _run(
         hard_escalation_reasons=hard_escalation_reasons,
         now=lambda: NOW,
         step_limit=step_limit,
+        scoped_retriever=retrieve_scoped if scoped else None,
+        focused_retriever=retrieve_focused if focused else None,
     )
     request = ResolveRequest(
         request_id=case.id, text=case.request_text,
@@ -170,6 +182,28 @@ def test_subscription_missing_details_preserve_policy_search() -> None:
     assert state["resolution"].missing_info == CASES["G33"].expected.missing_info
     assert [name for name, _ in calls] == ["search_policy"]
     assert state["resolution"].policy_citations[0].section == "2.4"
+
+
+def test_scoped_search_uses_verified_history_and_hard_rule_survives_empty_search() -> None:
+    state, _, calls = _run("S9", empty_policy=True, scoped=True)
+    names = [name for name, _ in calls]
+    assert names.index("get_refund_history") < names.index("search_policy")
+    assert ("policy_scope", {"placed_on": NOW.date()}) in calls
+    assert "Verified evidence: repeat refunder refund history" in next(
+        kwargs["query"] for name, kwargs in calls if name == "search_policy"
+    )
+    assert names.count("search_policy") == 3
+    assert state["resolution"].escalation_reasons == ["repeat_refunder"]
+
+
+def test_focused_search_keeps_one_logical_policy_tool_result() -> None:
+    state, _, calls = _run("S9", focused=True)
+    focus, = (arguments for name, arguments in calls if name == "policy_focus")
+    assert focus["placed_on"] == NOW.date()
+    assert "repeat refunder" in focus["focus"]
+    records = [result for result in state["tool_results"].values() if result.tool == "search_policy"]
+    assert len(records) == 1 and records[0].ok
+    assert state["resolution"].escalation_reasons == ["repeat_refunder"]
 
 
 @pytest.mark.parametrize(("flags", "reason"), [

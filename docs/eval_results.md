@@ -214,3 +214,39 @@ The following SPEC wording still conflicts with or obscures that distinction:
 - Section 16 working rules (line 333) says all write tools are reachable only through the approval gate.
 
 The checkpoint records these wording issues for separate resolution. The SPEC and AGENTS.md were left as written.
+
+## R1 Stage 2 development retrieval
+
+The 26 cited development cases required 31 citation entries. The raw-query
+baseline scored 0.3462 macro recall@5, 0.3548 micro recall@5 and 0.2308 MRR@5.
+The frozen configuration combines verified evidence, date-scoped candidates
+and equal-weight hybrid RRF with depth 40 and constant 10. It scored 0.6538
+macro recall@5, 0.7097 micro recall@5 and 0.3679 MRR@5, retrieving 22 entries
+with no wrong-version operative hits. It retrieved all required clauses in
+both development version-conflict cases. The 0.90 macro recall target remains
+unmet.
+
+These are offline retrieval measurements using a text-rule intent fixture,
+oracle input identifiers and seeded mock reads. The historical baseline entry
+above still describes the full cited set. The fixed internal holdout is
+reserved for Stage 3. See [R1 retrieval experiments](retrieval_experiments.md).
+
+## R1 Stage 3 retrieval acceptance
+
+The frozen `stage2b-fusion` candidate reached macro recall@5 of 0.9615 on
+development. The fixed 11-case holdout scored 0.7273 macro and micro recall,
+with 8/11 entries matched in both the baseline and final runs. Final holdout
+MRR fell from 0.5182 to 0.4576. The candidate recovered two normal citations
+and missed three injection citations. The offline intent fixture left the
+injection flag unset in those three cases. Wrong-version operative hits fell
+from six to zero, and applicable governing-policy coverage rose from 4/8
+to 7/8 verified-date cases.
+
+The 37-case combined benchmark scored 0.8919 macro recall, 0.9048 micro
+recall and 0.6302 MRR, with 38/42 entries matched. The historical full-set
+baseline remains 0.4595 macro, 0.4524 micro and 0.3162 MRR with 19/42 matched.
+The combined result includes development cases. The official 0.90 macro
+target was met on development and missed on holdout and combined.
+Retrieval-quality acceptance remains withheld. The frozen configuration
+and historical reports are preserved, and live agent evaluation remains
+outstanding. See [the R1 experiment report](retrieval_experiments.md).

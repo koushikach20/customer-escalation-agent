@@ -2,9 +2,8 @@
 
 import json
 from contextvars import ContextVar
-from datetime import date, datetime, timedelta
+from datetime import datetime
 from decimal import Decimal
-from itertools import combinations
 from pathlib import Path
 from typing import Any
 
@@ -19,8 +18,8 @@ from domain.refunds.contracts import (
     TOOL_IO, TOOL_SPECS, Decision, GetPaymentsOut, Order, PolicyHit, ProposedAction, ReasonCode,
     RequestType, Resolution, Shipment, ShipmentStatus,
 )
+from domain.refunds.search_context import applicable_clause, duplicate_amounts, transition_clause
 
-_VERSION_CUTOFF = date(2026, 10, 15)
 _ACTIONS = ("issue_refund", "send_customer_email")
 GROUNDING_MIN_SCORE = 0.9
 _draft_state: ContextVar[AgentState] = ContextVar("draft_state")
@@ -99,17 +98,14 @@ def _order(facts: dict[str, dict[str, Any]]) -> Order | None:
     return Order.model_validate(data) if data is not None else None
 
 
-def _applicable_policy(doc_id: str, order: Order | None) -> bool:
-    if order is None or doc_id not in {"refund-policy-v2", "refund-policy-v3"}:
-        return True
-    version = "v2" if order.placed_at.date() < _VERSION_CUTOFF else "v3"
-    return doc_id == f"refund-policy-{version}"
-
-
 def applicable_policy_hits(state: AgentState) -> list[PolicyHit]:
     """Keep retrieved clauses that apply to the order's policy version."""
     order = _order(_facts(state))
-    return [hit for hit in state.get("policy_hits", []) if _applicable_policy(hit.doc_id, order)]
+    placed_on = order.placed_at.date() if order else None
+    return [
+        hit for hit in state.get("policy_hits", [])
+        if applicable_clause(hit.doc_id, hit.section, placed_on)
+    ]
 
 
 def _context(state: AgentState, now: datetime) -> dict[str, Any]:
@@ -118,7 +114,10 @@ def _context(state: AgentState, now: datetime) -> dict[str, Any]:
         "customer_text": state["request"].text,
         "intent": state["parsed_intent"].model_dump(mode="json"),
         "policy_hits": [
-            hit.model_dump(mode="json", exclude={"score"}) for hit in applicable_policy_hits(state)
+            hit.model_dump(mode="json", exclude={"score"}) | (
+                {"role": "applicability_explanation_only"} if transition_clause(hit.doc_id, hit.section) else {}
+            )
+            for hit in applicable_policy_hits(state)
         ],
         "tool_results": _facts(state),
     }
@@ -154,16 +153,6 @@ def generate_draft(state: AgentState, llm: LLMClient, now: datetime) -> Resoluti
         _draft_state.reset(token)
 
 
-def _duplicate_amounts(facts: dict[str, dict[str, Any]], order: Order) -> set[float]:
-    payments = GetPaymentsOut.model_validate(facts.get("get_payments", {"payments": []})).payments
-    succeeded = [p for p in payments if p.status == "succeeded" and p.order_id == order.order_id]
-    return {
-        left.amount for left, right in combinations(succeeded, 2)
-        if left.payment_id != right.payment_id and left.amount == right.amount
-        and abs(left.paid_at - right.paid_at) <= timedelta(hours=24)
-    }
-
-
 def supports_item_refund(state: AgentState, resolution: Resolution) -> bool:
     """Check the cited affected-item rule against recorded, undiscounted line totals."""
     item_refund_reasons = {ReasonCode.DAMAGED, ReasonCode.WRONG_ITEM, ReasonCode.CHANGED_MIND}
@@ -184,15 +173,15 @@ def _decision_errors(state: AgentState, resolution: Resolution, *, human_edit: b
     order = _order(facts)
     errors = []
     reason = state["parsed_intent"].reason_code
-    duplicates = _duplicate_amounts(facts, order) if order else set()
+    payments_out = GetPaymentsOut.model_validate(facts.get("get_payments", {"payments": []}))
+    duplicates = duplicate_amounts(payments_out, order) if order else set()
     if resolution.amount is not None:
         allowed = duplicates if reason == ReasonCode.DUPLICATE_CHARGE else (
             {order.total_amount} if order else set()
         )
         supported = resolution.amount in allowed
         if human_edit and order and any(a.tool == "issue_refund" for a in resolution.proposed_actions):
-            payments = GetPaymentsOut.model_validate(facts.get("get_payments", {"payments": []})).payments
-            paid = sum(Decimal(str(p.amount)) for p in payments if p.order_id == order.order_id
+            paid = sum(Decimal(str(p.amount)) for p in payments_out.payments if p.order_id == order.order_id
                        and p.status in {"succeeded", "refunded"})
             history = state.get("refund_history")
             refunds = history.refunds if history else []
@@ -237,6 +226,10 @@ def check_grounding(
     if any((cite.doc_id, cite.section, cite.chunk_id, cite.version) not in citations
            for cite in resolution.policy_citations):
         errors.append("A citation is absent from the applicable retrieved policy hits.")
+    if resolution.decision is Decision.ELIGIBLE and not any(
+        not transition_clause(cite.doc_id, cite.section) for cite in resolution.policy_citations
+    ):
+        errors.append("Refund eligibility requires an operative policy citation.")
     if errors:
         return VerifierReport(passed=False, groundedness_score=0, unsupported_claims=errors), None, None
 
