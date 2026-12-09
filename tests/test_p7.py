@@ -240,9 +240,16 @@ def test_insufficient_policy_blocks_draft(scenario: str) -> None:
     assert policy_result.ok == (scenario != "execution_failure")
 
 
-@pytest.mark.parametrize("scenario", ["complete", "quota", "budget", "fallback_budget", "zero_budget"])
+@pytest.mark.parametrize("scenario,primary,fallback", [
+    ("complete", "gemini", "groq"),
+    ("quota", "gemini", "groq"),
+    ("quota", "groq", "gemini"),
+    ("budget", "gemini", "groq"),
+    ("fallback_budget", "gemini", "groq"),
+    ("zero_budget", "gemini", "groq"),
+])
 def test_batch_reporting_with_guarded_fake_providers(
-    scenario: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+    scenario: str, primary: str, fallback: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> None:
     """Account for every planned case and keep upstream calls within the shared cap."""
     _stub_policy_search(monkeypatch)
@@ -252,7 +259,7 @@ def test_batch_reporting_with_guarded_fake_providers(
     def respond(provider: str, request: httpx.Request) -> httpx.Response:
         calls.append(provider)
         if scenario == "quota" and len(calls) == 6:
-            return httpx.Response(429, json={
+            return httpx.Response(429, headers={"Retry-After": "30"}, json={
                 "error": {"code": 429, "message": "Quota exhausted", "status": "RESOURCE_EXHAUSTED"},
             })
         output = outputs.pop(0)
@@ -278,6 +285,7 @@ def test_batch_reporting_with_guarded_fake_providers(
     settings = Settings(
         gemini_api_key="fake-gemini", gemini_model="fake-gemini-model",
         groq_api_key="fake-groq", groq_model="fake-groq-model", llm_cache=False,
+        llm_primary_provider=primary, llm_fallback_provider=fallback,
     )
     batch = run_evaluation(real.RealAgent(settings), cases, cap)
     markdown, path, passed = write_reports(batch, "real", tmp_path)
@@ -306,7 +314,7 @@ def test_batch_reporting_with_guarded_fake_providers(
         ]
     assert not report["batch_timing"]["retrieval_worker_pending"]
     if scenario == "complete":
-        assert calls == ["gemini"] * 9
+        assert calls == [primary] * 9
         assert report["report_status"] == "complete"
         assert report["completed_case_count"] == report["attempted_case_count"] == 3
         assert report["completed_coverage"] == 1
@@ -327,8 +335,14 @@ def test_batch_reporting_with_guarded_fake_providers(
 
     reason = "LLMRateLimited" if scenario == "quota" else "LLMCallLimitReached"
     assert len(calls) == (6 if scenario == "quota" else cap)
-    assert calls == (["gemini"] * 3 + ["groq"] * 2 if scenario == "fallback_budget"
-                     else ["gemini"] * len(calls))
+    assert calls == ([primary] * 3 + [fallback] * 2 if scenario == "fallback_budget"
+                     else [primary] * len(calls))
+    if scenario == "quota":
+        limited = live[-1]
+        assert limited.attempt_id and limited.http_status == 429
+        assert limited.rate_limits == {"retry-after": "30"}
+        assert limited.rate_limit_cause == "unknown" and limited.cooldown_seconds == 30
+        assert limited.input_tokens is limited.output_tokens is None
     assert report["report_status"] == "partial" and not passed
     assert report["attempted_case_count"] == 2 and report["attempted_case_ids"] == ids[:2]
     assert report["completed_case_count"] == report["scored_case_count"] == 1

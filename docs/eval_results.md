@@ -250,3 +250,67 @@ target was met on development and missed on holdout and combined.
 Retrieval-quality acceptance remains withheld. The frozen configuration
 and historical reports are preserved, and live agent evaluation remains
 outstanding. See [the R1 experiment report](retrieval_experiments.md).
+
+## R2 provider reliability
+
+The original Gemini-first order remains the default. The service, guarded real
+evaluation and smoke tool now share enabled-provider construction. Groq-only
+development removes Gemini credentials and availability from that workflow.
+Gemini can be selected as primary, fallback, or the sole provider.
+
+Evaluation still stops on the first HTTP 429 and reports the resulting
+interruption with the existing scored denominators and resume IDs. One shared
+HTTP budget covers both providers and every dispatch. Service routing can
+fall back on 429 and skips a provider during its known cooldown.
+
+The evaluation JSON adds optional attempt IDs, routing classification, HTTP
+status, latency, local budget blocking, allowlisted rate-limit headers, and
+quota classification and cooldown when available. Schema failures are labeled
+separately from validated responses. Token counts remain unavailable when the
+provider omits them. See the [provider configuration and bounded smoke commands](../README.md#llm-providers).
+
+### Manual Groq-only smoke
+
+The operator temporarily selected Groq as the sole development provider
+(`LLM_PRIMARY_PROVIDER=groq`, `LLM_FALLBACK_PROVIDER=none`) and ran:
+
+```powershell
+python -m tools.smoke_llm --live --provider groq --cases S1 --max-llm-calls 2 --no-cache
+```
+
+Groq `openai/gpt-oss-120b` returned HTTP 200 and its response passed local
+`ParsedIntent` schema validation. The uncached run dispatched 1 of 2 allowed
+HTTP requests. The attempt was recorded as `primary` / `generate`,
+`dispatched=true`, `blocked=false`, with outcome `validated` and no rate-limit
+cause. Latency was 1833.7 ms. Reported usage was 587 input tokens and 397 output
+tokens, totaling 984. There were no retries, schema repairs, or fallback
+requests.
+
+| Provider response header | Reported value |
+| --- | --- |
+| `x-ratelimit-limit-requests` | 1000 |
+| `x-ratelimit-limit-tokens` | 8000 |
+| `x-ratelimit-remaining-requests` | 999 |
+| `x-ratelimit-remaining-tokens` | 6999 |
+| `x-ratelimit-reset-requests` | 1m26.4s |
+| `x-ratelimit-reset-tokens` | 7.507s |
+
+### Account quota observations
+
+The operator confirmed these limits in the account dashboards. They describe
+the checked account and model, and may change.
+
+| Model | Requests/min | Requests/day | Tokens/min | Tokens/day |
+| --- | ---: | ---: | ---: | ---: |
+| Gemini 3.8 Flash | 5 | 20 | 250,000 | Unreported |
+| Groq GPT-OSS 120B | 30 | 1,000 | 8,000 | 200,000 |
+
+The Gemini dashboard showed peak request usage of 6 against the 5 RPM limit.
+Historical runs saw HTTP 503, 504 and 429. The quota bucket responsible for
+the historical 429 remains unconfirmed.
+
+The smoke verified live provider communication and schema conformance. The
+displayed output did not independently establish semantic intent correctness.
+Live drafting, grounding, and an eligible refund resolution reaching
+`pending_approval` remain open. Gemini remains available as a configurable
+fallback after the temporary Groq-only development setting.

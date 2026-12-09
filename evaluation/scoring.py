@@ -96,7 +96,8 @@ def _handles_fault(case: GoldenCase, record: RunRecord) -> bool:
                 for call in primary
             )
             and fallback is not None and fallback.role == "fallback"
-            and fallback.provider == record.provider == "groq"
+            and fallback.provider == record.provider
+            and fallback.provider != primary[0].provider
             and fallback.ok and fallback.error_mode is None
         )
     attempts = [

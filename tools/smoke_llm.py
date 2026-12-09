@@ -1,15 +1,17 @@
-"""Run with python -m tools.smoke_llm --live to check both configured providers."""
+﻿"""Check configured LLM providers against a small set of parsing examples."""
 
 import argparse
 from time import perf_counter
 
 from core.config import Settings
-from core.llm.base import JSONProvider, LLMResponse
-from core.llm.errors import LLMInvalidOutput, LLMUnavailable
-from core.llm.gemini import GeminiLLM
-from core.llm.groq_client import GroqLLM
+from core.llm.base import LLMResponse, observe_provider_usage
+from core.llm.errors import LLMCallLimitReached, LLMInvalidOutput, LLMRateLimited, LLMUnavailable
+from core.llm.router import FallbackLLM
+from core.llm.telemetry import RequestTelemetry
 from domain.refunds.contracts import ParsedIntent
 from domain.refunds.golden import load_golden
+from evaluation.budget import LLMCallBudget, active_budget
+from evaluation.guarded_transport import evaluation_adapters
 
 CASE_IDS = ("S1", "S7", "S8")
 SYSTEM = (
@@ -18,43 +20,68 @@ SYSTEM = (
 )
 
 
-def _check(client: JSONProvider, case_id: str, request: str) -> bool:
-    started = perf_counter()
-    status = "passed"
-    try:
-        response: LLMResponse = client.generate_json(SYSTEM, request, ParsedIntent)
-    except LLMInvalidOutput as error:
-        response = error.response
-        status = "failed"
-    except LLMUnavailable as error:
-        elapsed = (perf_counter() - started) * 1000
-        print(
-            f"{case_id} provider={client.provider} latency_ms={elapsed:.1f} "
-            f"tokens=unavailable validation=failed ({error})"
-        )
-        return False
-
+def _print_usage(
+    provider: str, model: str, purpose: str, response: LLMResponse | None, error: str | None,
+    attempt: RequestTelemetry,
+) -> None:
+    outcome = error or ("cache_hit" if purpose == "cache" else "validated")
+    latency = f"{attempt.latency_ms:.1f}" if attempt.latency_ms is not None else "unavailable"
     print(
-        f"{case_id} provider={response.provider} latency_ms={response.latency_ms:.1f} "
-        f"tokens(input={response.input_tokens}, output={response.output_tokens}, "
-        f"total={response.total_tokens}) validation={status}"
+        f"  provider={provider} model={model} attempt={attempt.attempt_id} "
+        f"routing={attempt.routing} purpose={purpose} status={attempt.http_status} "
+        f"dispatched={attempt.dispatched} blocked={attempt.blocked} latency_ms={latency} "
+        f"input_tokens={response.input_tokens if response else None} "
+        f"output_tokens={response.output_tokens if response else None} outcome={outcome} "
+        f"rate_limits={attempt.rate_limits} rate_limit_cause={attempt.rate_limit_cause}"
     )
-    return status == "passed"
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Require explicit live opt-in and use one request per provider and case."""
+    """Require live opt-in and enforce one HTTP cap across all examples."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--live", action="store_true", help="Allow up to six live requests")
-    if not parser.parse_args(argv).live:
+    parser.add_argument("--live", action="store_true", help="Allow live provider requests")
+    parser.add_argument("--provider", choices=("gemini", "groq"), help="Use only this provider")
+    parser.add_argument("--cases", nargs="+", choices=CASE_IDS, default=CASE_IDS)
+    parser.add_argument("--max-llm-calls", type=int, default=6)
+    parser.add_argument("--no-cache", action="store_true", help="Skip cache reads and writes")
+    args = parser.parse_args(argv)
+    if not args.live:
         parser.error("Pass --live to allow provider requests")
-
-    settings = Settings.from_env().model_copy(update={"llm_cache": False})
+    if args.max_llm_calls < 0:
+        parser.error("--max-llm-calls must be non-negative")
+    try:
+        settings = Settings.from_env()
+        if args.provider:
+            settings = settings.model_copy(update={
+                "llm_primary_provider": args.provider, "llm_fallback_provider": "none",
+            })
+        if args.no_cache:
+            settings = settings.model_copy(update={"llm_cache": False})
+        settings.require_provider_credentials()
+    except ValueError:
+        parser.error("Check LLM provider selection and set the enabled providers' API keys and model IDs.")
     cases = {case.id: case.request_text for case in load_golden()}
-    requests = [(case_id, cases[case_id]) for case_id in CASE_IDS]
-    clients = (GeminiLLM(settings, repair=False), GroqLLM(settings, repair=False))
-    results = [_check(client, case_id, request) for client in clients for case_id, request in requests]
-    return 0 if all(results) else 1
+    budget = LLMCallBudget(args.max_llm_calls)
+    token = active_budget.set(budget)
+    failed = False
+    try:
+        with evaluation_adapters(settings) as adapters, observe_provider_usage(_print_usage):
+            client = FallbackLLM(*adapters, stop_on_rate_limit=True)
+            for case_id in args.cases:
+                started = perf_counter()
+                try:
+                    result = client.generate_json(SYSTEM, cases[case_id], ParsedIntent)
+                    print(f"{case_id} provider={result.provider} model={result.model} validation=passed")
+                except (LLMUnavailable, LLMInvalidOutput, LLMCallLimitReached) as error:
+                    elapsed = (perf_counter() - started) * 1000
+                    print(f"{case_id} validation=failed error={type(error).__name__} latency_ms={elapsed:.1f}")
+                    failed = True
+                    if isinstance(error, (LLMRateLimited, LLMCallLimitReached)):
+                        break
+    finally:
+        active_budget.reset(token)
+    print(f"HTTP dispatches: {budget.calls}/{budget.limit}")
+    return int(failed)
 
 
 if __name__ == "__main__":

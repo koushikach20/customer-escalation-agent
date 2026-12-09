@@ -407,10 +407,15 @@ def test_default_lifespan_warms_and_closes_shared_worker(
     monkeypatch.setattr(main, "import_module", lambda name: None)
     monkeypatch.setattr(main, "build_policy_search", build)
     monkeypatch.setattr(main, "PolicyWorker", RecordingWorker)
-    with TestClient(create_app(scenario.settings)) as client:
+    settings = Settings.model_validate({
+        **scenario.settings.model_dump(),
+        "gemini_api_key": "test-key", "gemini_model": "test-gemini",
+        "groq_api_key": "test-key", "groq_model": "test-groq",
+    })
+    with TestClient(create_app(settings)) as client:
         assert client.get("/health").status_code == 200
         assert client.get("/health").status_code == 200
-        assert initialized == [scenario.settings]
+        assert initialized == [settings]
         assert not cleanup
     assert cleanup == [True]
 

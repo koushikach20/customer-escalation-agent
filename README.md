@@ -74,3 +74,68 @@ environment:
 ## Approval API
 
 Build the policy index with `python -m domain.refunds.retrieval build`, start the seeded mock backend, then run `python -m uvicorn service.main:create_app --factory --port 8000`. See [API setup, endpoints, and offline tests](docs/api.md).
+
+## LLM providers
+
+The service, real evaluation and smoke tool use the same provider configuration.
+Set `LLM_PRIMARY_PROVIDER` to `gemini` or `groq`. Set
+`LLM_FALLBACK_PROVIDER` to the other provider or `none`. The defaults are
+`gemini` and `groq`. Only enabled providers need an API key and model ID.
+
+For Groq-only development, set these values in your local `.env` and supply
+`GROQ_API_KEY` privately.
+
+```dotenv
+LLM_PRIMARY_PROVIDER=groq
+LLM_FALLBACK_PROVIDER=none
+GROQ_MODEL=openai/gpt-oss-120b
+```
+
+To add Gemini as fallback, set `LLM_FALLBACK_PROVIDER=gemini` and supply
+`GEMINI_API_KEY` and your existing `GEMINI_MODEL`. Check model access and
+active limits for your project before live testing.
+[Groq models](https://console.groq.com/docs/models)
+[Groq rate limits](https://console.groq.com/docs/rate-limits)
+[Google AI Studio limits](https://aistudio.google.com/rate-limit)
+
+The router retries primary timeouts, connection failures and provider
+unavailability at most twice with short backoff. It skips same-provider retries
+for authentication, permission, invalid requests, unsupported formats, unknown
+failures and 429s. The enabled fallback gets one routing attempt. Structured
+output can get a separate bounded repair. Groq uses JSON object mode and
+local Pydantic validation. Strict native JSON Schema requires all object
+properties to be listed as required and `additionalProperties: false` on
+every object. The existing schemas include defaulted properties outside their
+required lists, such as `ParsedIntent.order_id` and `VerifierReport.checked_at`.
+[Groq structured outputs](https://console.groq.com/docs/structured-outputs)
+
+A service 429 can route to fallback. The router skips a rate-limited provider
+during its reported cooldown without sleeping for the reset. If timing is
+unavailable, it applies a one-second cooldown. Evaluation and smoke stop
+at the first 429 and never retry exhausted quota automatically.
+
+Run a targeted live check after configuring the selected model and key.
+
+```powershell
+python -m tools.smoke_llm --live --provider groq --cases S1 --max-llm-calls 2 --no-cache
+python -m tools.smoke_llm --live --provider gemini --cases S1 --max-llm-calls 2 --no-cache
+```
+
+Select a small real evaluation batch with `--cases` and an explicit
+`--max-llm-calls`, then use the report's resume IDs after checking your
+quota. The shared cap counts actual dispatches across providers, including
+retries, schema repairs, fallbacks, judges, redrafts and 429s. A cache hit
+or a locally blocked request uses zero slots. A single generation can exceed
+the remaining provider token allowance even with HTTP slots available. Compare
+reported token usage and remaining-token headers with the account's current
+limits before resuming. The provider may omit usage or quota metadata.
+Use a two-provider configuration for G47, which evaluates recovery from a
+primary outage through the fallback.
+
+Cache entries retain provider and model provenance, and cache hits are labeled
+in diagnostics. `--no-cache` skips reads and writes for the smoke run. Safe
+attempt metadata is available in the evaluation JSON and at INFO on the
+`core.llm.base` logger. It includes attempt ID, routing, stage, latency,
+HTTP status, validation outcome, usage when reported, and allowlisted quota
+metadata. Provider availability, account limits and live decision quality
+require manual verification.

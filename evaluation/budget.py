@@ -5,11 +5,9 @@ from contextvars import ContextVar
 from threading import Lock
 from typing import TypeVar
 
+from core.llm.errors import LLMCallLimitReached as LLMCallLimitReached
+
 Result = TypeVar("Result")
-
-
-class LLMCallLimitReached(RuntimeError):
-    """An attempted provider request was blocked before execution."""
 
 
 class LLMCallBudget:
