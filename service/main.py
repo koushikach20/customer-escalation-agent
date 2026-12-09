@@ -53,7 +53,11 @@ def _default_deps(settings: Settings, resources: ExitStack) -> GraphDeps:
     resources.callback(worker.close)
     if worker.initialization_error:
         raise RuntimeError(f"Policy retrieval startup failed ({worker.initialization_error.value})")
-    return GraphDeps(llm, build_toolbox(settings), worker.query, hard_escalation_reasons)
+    return GraphDeps(
+        llm, build_toolbox(settings), worker.query, hard_escalation_reasons,
+        scoped_retriever=worker.query_scoped,
+        focused_retriever=worker.query_plan,
+    )
 
 
 def create_app(settings: Settings | None = None, *, deps: GraphDeps | None = None) -> FastAPI:

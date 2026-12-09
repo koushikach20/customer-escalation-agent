@@ -4,7 +4,7 @@ from asyncio import to_thread
 from collections import Counter
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import date, datetime
 from inspect import isawaitable, iscoroutinefunction
 from typing import Any
 
@@ -19,10 +19,12 @@ from core.tools.authorization import WriteAuthorization, write_key
 from core.tools.executor import ToolCallable, ToolExecutor, ToolFailure
 from domain.refunds.contracts import (
     TOOL_IO, TOOL_SPECS, CreateTicketIn, Decision, EscalationReason, GetRefundHistoryOut,
-    Order, ParsedIntent, ReasonCode, RequestType, Resolution, ResolveStatus, SearchPolicyOut, Urgency,
+    GetPaymentsOut, Order, ParsedIntent, ReasonCode, RequestType, Resolution, ResolveStatus,
+    SearchPolicyOut, Shipment, Urgency,
 )
 
 from domain.refunds.risk_policy import ApproverRole, required_approver
+from domain.refunds.search_context import SearchEvidence, evidence_query, focused_policy_query, transition_clause
 
 from agent.prompts import load_parse_prompt
 from agent.resolution import applicable_policy_hits, bind_action, check_grounding, generate_draft
@@ -49,6 +51,8 @@ class GraphDeps:
     judge: LLMClient | None = None
     audit: AuditStore | None = None
     approval_record: Callable[[str], dict[str, str] | None] | None = None
+    scoped_retriever: Callable[[str, int, date | None], Awaitable[SearchPolicyOut]] | None = None
+    focused_retriever: Callable[[str, int, date | None, str], Awaitable[SearchPolicyOut]] | None = None
 
 
 def _audit(
@@ -186,6 +190,7 @@ async def _record_tool(
 
 async def _run_read(
     state: AgentState, deps: GraphDeps, name: str, arguments: dict[str, Any],
+    *, placed_on: date | None = None, focus: str | None = None,
 ) -> ToolResult:
     spec = TOOL_SPECS[name]
     if spec.kind is not ToolKind.READ:
@@ -197,7 +202,11 @@ async def _run_read(
         nonlocal search_attempts
         search_attempts += 1
         retry_empty = search_attempts <= spec.max_retries
-        if iscoroutinefunction(deps.retriever):
+        if focus and deps.focused_retriever is not None:
+            received = await deps.focused_retriever(query, top_k, placed_on, focus)
+        elif deps.scoped_retriever is not None:
+            received = await deps.scoped_retriever(query, top_k, placed_on)
+        elif iscoroutinefunction(deps.retriever):
             received = await deps.retriever(query, top_k)
         else:
             received = await to_thread(deps.retriever, query, top_k)
@@ -241,28 +250,28 @@ async def gather_evidence(state: AgentState, deps: GraphDeps) -> AgentState:
     """Search policy and collect available order and customer evidence."""
     state = state.copy()
     intent = state["parsed_intent"]
-    query = f"{intent.request_type.value} {intent.reason_code.value}: {state['request'].text}"
-    policy = await _run_read(state, deps, "search_policy", {"query": query})
-    if policy.ok:
-        state["policy_hits"] = SearchPolicyOut.model_validate(policy.data).hits
-    else:
-        _add_reasons(state, EscalationReason.TOOL_FAILURE)
-    _audit(state, AuditEventType.POLICY_RETRIEVED, node="gather_evidence", call_id=policy.call_id,
-           ok=policy.ok, hit_count=len(state.get("policy_hits", [])))
-
+    verified_order = None
+    shipment = None
+    payments = None
     customer_id = intent.customer_id
     if intent.order_id:
         arguments = {"order_id": intent.order_id}
         order = await _run_read(state, deps, "get_order", arguments)
         if order.ok:
-            customer_id = Order.model_validate(order.data).customer_id
+            verified_order = Order.model_validate(order.data)
+            customer_id = verified_order.customer_id
         elif order.error and order.error.code == ToolErrorCode.NOT_FOUND:
             state["missing_info"] = [_VALID_ORDER_ID]
         else:
             _add_reasons(state, EscalationReason.TOOL_FAILURE)
         for name in ("get_shipment", "get_payments"):
             result = await _run_read(state, deps, name, arguments)
-            if result.error and (
+            if result.ok:
+                if name == "get_shipment":
+                    shipment = Shipment.model_validate(result.data)
+                else:
+                    payments = GetPaymentsOut.model_validate(result.data)
+            elif result.error and (
                 _VALID_ORDER_ID not in state["missing_info"]
                 or result.error.code != ToolErrorCode.NOT_FOUND
             ):
@@ -273,6 +282,27 @@ async def gather_evidence(state: AgentState, deps: GraphDeps) -> AgentState:
             state["refund_history"] = GetRefundHistoryOut.model_validate(history.data)
         else:
             _add_reasons(state, EscalationReason.TOOL_FAILURE)
+    if shipment and shipment.order_id != intent.order_id:
+        shipment = None
+    if verified_order and verified_order.order_id != intent.order_id:
+        verified_order = None
+    now = deps.now()
+    amount = verified_order.total_amount if verified_order and intent.request_type in {
+        RequestType.REFUND, RequestType.REPLACEMENT,
+    } else None
+    reasons = deps.hard_escalation_reasons(intent, state.get("refund_history"), now, amount)
+    evidence = SearchEvidence(verified_order, shipment, payments, tuple(reasons))
+    query = evidence_query(state["request"].text, intent, evidence, now)
+    focus = focused_policy_query(intent, evidence) if deps.focused_retriever is not None else None
+    policy = await _run_read(
+        state, deps, "search_policy", {"query": query}, placed_on=evidence.placed_on, focus=focus,
+    )
+    if policy.ok:
+        state["policy_hits"] = SearchPolicyOut.model_validate(policy.data).hits
+    else:
+        _add_reasons(state, EscalationReason.TOOL_FAILURE)
+    _audit(state, AuditEventType.POLICY_RETRIEVED, node="gather_evidence", call_id=policy.call_id,
+           ok=policy.ok, hit_count=len(state.get("policy_hits", [])), planned_queries=2 if focus else 1)
     return state
 
 
@@ -289,14 +319,15 @@ def hard_rule_check(state: AgentState, deps: GraphDeps) -> AgentState:
         )
     reasons = deps.hard_escalation_reasons(intent, state.get("refund_history"), deps.now(), max(amounts))
     _add_reasons(state, *reasons)
+    applicable_hits = applicable_policy_hits(state)
     if reasons:
         _audit(state, AuditEventType.ESCALATED, node="hard_rule_check", reasons=reasons)
     elif (not state.get("escalation_reasons") and not state.get("missing_info")
-          and not applicable_policy_hits(state)):
+          and not any(not transition_clause(hit.doc_id, hit.section) for hit in applicable_hits)):
         _add_reasons(state, EscalationReason.POLICY_SILENT)
         _audit(state, AuditEventType.ESCALATED, node="hard_rule_check",
                reason=EscalationReason.POLICY_SILENT.value,
-               retrieved_hits=len(state.get("policy_hits", [])), applicable_hits=0)
+               retrieved_hits=len(state.get("policy_hits", [])), applicable_hits=len(applicable_hits))
     else:
         # The current audit contract has no general node-completed event.
         _audit(state, AuditEventType.INTENT_PARSED, node="hard_rule_check", reasons=[])
