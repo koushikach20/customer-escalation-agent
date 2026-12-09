@@ -5,7 +5,7 @@ from groq import APIConnectionError, APIStatusError, APITimeoutError, Groq
 
 from core.config import Settings
 from core.llm.base import JSONProvider, LLMResponse, provider_error
-from core.llm.errors import LLMTimeout, LLMUnavailable
+from core.llm.errors import LLMConnectionFailed, LLMInvalidConfiguration, LLMTimeout
 
 
 class GroqLLM(JSONProvider):
@@ -29,7 +29,7 @@ class GroqLLM(JSONProvider):
 
     def _request(self, system: str, user: str, temperature: float) -> LLMResponse:
         if self._client is None:
-            raise LLMUnavailable("Set GROQ_API_KEY and GROQ_MODEL")
+            raise LLMInvalidConfiguration("Set GROQ_API_KEY and GROQ_MODEL")
         try:
             result = self._client.chat.completions.create(
                 model=self.model,
@@ -43,15 +43,19 @@ class GroqLLM(JSONProvider):
         except APITimeoutError:
             raise LLMTimeout("Groq timed out") from None
         except APIConnectionError:
-            raise LLMUnavailable("Groq connection failed") from None
+            raise LLMConnectionFailed("Groq connection failed") from None
         except APIStatusError as error:
-            if (
-                error.status_code == 400
-                and isinstance(error.body, dict)
-                and error.body.get("code") == "json_validate_failed"
-            ):
+            body = error.body
+            if isinstance(body, dict):
+                body = body.get("error", body)
+            code = body.get("code") if isinstance(body, dict) else None
+            if error.status_code == 400 and code == "json_validate_failed":
                 return LLMResponse(raw_text="", provider=self.provider, model=self.model)
-            raise provider_error(self.provider, error.status_code) from None
+            raise provider_error(
+                self.provider, error.status_code, quota_exhausted=code == "insufficient_quota",
+                unsupported_format=code == "unsupported_response_format"
+                or (code == "unsupported_value" and isinstance(body, dict) and body.get("param") == "response_format"),
+            ) from None
         usage = result.usage
         return LLMResponse(
             raw_text=(result.choices[0].message.content or "") if result.choices else "",

@@ -1,18 +1,32 @@
 """Shared interface and JSON validation for provider adapters."""
 
 import json
+import logging
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from time import perf_counter
 from typing import Generic, Literal, Protocol, TypeVar
 
 from pydantic import BaseModel, ValidationError
 
 from core.config import Settings
-from core.llm.errors import LLMInvalidOutput, LLMRateLimited, LLMTimeout, LLMUnavailable
+from core.llm.errors import (
+    LLMAuthenticationFailed,
+    LLMCallLimitReached,
+    LLMInvalidConfiguration,
+    LLMInvalidOutput,
+    LLMRateLimited,
+    LLMTimeout,
+    LLMUnavailable,
+    LLMUnknownFailure,
+    LLMUnsupportedFormat,
+)
+from core.llm.telemetry import RequestTelemetry, cooldown_seconds, current_request, current_routing
+
+_logger = logging.getLogger(__name__)
 
 ModelT = TypeVar("ModelT", bound=BaseModel)
 LLMAttempt = Literal["primary_retry", "schema_repair", "fallback"]
@@ -63,13 +77,13 @@ class LLMResponse:
 
 
 _usage_observer: ContextVar[
-    Callable[[str, str, str, LLMResponse | None, str | None], None] | None
+    Callable[[str, str, str, LLMResponse | None, str | None, RequestTelemetry], None] | None
 ] = ContextVar("llm_usage_observer", default=None)
 
 
 @contextmanager
 def observe_provider_usage(
-    observer: Callable[[str, str, str, LLMResponse | None, str | None], None],
+    observer: Callable[[str, str, str, LLMResponse | None, str | None, RequestTelemetry], None],
 ) -> Iterator[None]:
     """Observe provider responses, failures and cache hits without changing dispatch."""
     token = _usage_observer.set(observer)
@@ -128,62 +142,106 @@ class JSONProvider(ABC):
             key = self._cache.key(self.provider, self.model, system, user, schema_json, temperature)
             cached = self._cache.get(key, schema)
             if cached is not None:
-                self._observe_usage("cache", cached)
+                self._observe_usage(schema.__name__, "cache", RequestTelemetry(routing=current_routing.get()), cached)
                 return replace(cached, cache_key=key)
 
         instructions = f"{system}\n\nReturn only a JSON object matching this schema:\n{schema_json}"
         started = perf_counter()
-        response = self._timed_request(instructions, user, temperature, started)
-        try:
-            result = LLMResult.validate(response, schema)
-        except ValidationError as error:
+        purpose = "schema_repair" if "Repair the previous response" in system else "generate"
+        response, result = self._timed_request(instructions, user, temperature, schema, purpose=purpose)
+        if isinstance(result, ValidationError):
             if not self._repair or not _schema_repair_enabled.get():
-                raise LLMInvalidOutput(response) from error
-            details = error.json(include_input=False, include_context=False, include_url=False)
+                raise LLMInvalidOutput(response) from None
+            details = result.json(include_input=False, include_context=False, include_url=False)
             repair = f"{instructions}\nYour previous output failed validation. Fix these errors:\n{details}"
             report_llm_attempt("schema_repair")
-            repaired = self._timed_request(repair, user, temperature, started, purpose="schema_repair")
+            repaired, result = self._timed_request(repair, user, temperature, schema, purpose="schema_repair")
+            if isinstance(result, ValidationError):
+                raise LLMInvalidOutput(repaired) from None
             response = replace(
                 repaired,
                 input_tokens=_sum_tokens(response.input_tokens, repaired.input_tokens),
                 output_tokens=_sum_tokens(response.output_tokens, repaired.output_tokens),
                 total_tokens=_sum_tokens(response.total_tokens, repaired.total_tokens),
             )
-            try:
-                result = LLMResult.validate(response, schema)
-            except ValidationError as repair_error:
-                raise LLMInvalidOutput(response) from repair_error
+        response = replace(response, latency_ms=(perf_counter() - started) * 1000)
         if self._cache is not None:
             self._cache.put(key, response)
-        return replace(result, cache_key=key)
+        return replace(result, **vars(response), cache_key=key)
 
     def _timed_request(
-        self, system: str, user: str, temperature: float, started: float, *, purpose: str = "generate",
-    ) -> LLMResponse:
+        self, system: str, user: str, temperature: float, schema: type[ModelT], *, purpose: str = "generate",
+    ) -> tuple[LLMResponse, LLMResult[ModelT] | ValidationError]:
+        started = perf_counter()
+        attempt = RequestTelemetry(routing=current_routing.get())
+        token = current_request.set(attempt)
+        response = None
+        category = None
         try:
             response = self._request(system, user, temperature)
-        except Exception as error:
-            self._observe_usage(purpose, error=type(error).__name__)
+            try:
+                return response, LLMResult.validate(response, schema)
+            except ValidationError as error:
+                category = LLMInvalidOutput.__name__
+                return response, error
+        except (LLMUnavailable, LLMCallLimitReached) as error:
+            if attempt.blocked:
+                category = LLMCallLimitReached.__name__
+                raise LLMCallLimitReached("LLM HTTP request limit reached") from None
+            category = type(error).__name__
+            if isinstance(error, LLMRateLimited):
+                attempt.rate_limit_cause = error.cause
+                attempt.cooldown_seconds = error.cooldown
             raise
-        self._observe_usage(purpose, response)
-        return replace(response, latency_ms=(perf_counter() - started) * 1000)
-
+        except Exception:
+            category = LLMUnknownFailure.__name__
+            raise LLMUnknownFailure(f"{self.provider} request failed") from None
+        finally:
+            current_request.reset(token)
+            attempt.latency_ms = (perf_counter() - started) * 1000
+            self._observe_usage(schema.__name__, purpose, attempt, response, category)
 
     def _observe_usage(
-        self, purpose: str, response: LLMResponse | None = None, error: str | None = None,
+        self, stage: str, purpose: str, attempt: RequestTelemetry,
+        response: LLMResponse | None = None, error: str | None = None,
     ) -> None:
+        _logger.info(
+            "LLM provider=%s model=%s stage=%s purpose=%s outcome=%s input_tokens=%s output_tokens=%s %s",
+            self.provider, self.model, stage, purpose, error or ("cache_hit" if purpose == "cache" else "response"),
+            response.input_tokens if response else None, response.output_tokens if response else None, asdict(attempt),
+        )
         if (observer := _usage_observer.get()) is not None:
-            observer(self.provider, self.model, purpose, response, error)
+            observer(self.provider, self.model, purpose, response, error, attempt)
 
 
 def _sum_tokens(first: int | None, second: int | None) -> int | None:
     return first + second if first is not None and second is not None else None
 
 
-def provider_error(provider: str, status: int | None = None) -> LLMUnavailable:
+def provider_error(
+    provider: str, status: int | None = None, *, quota_exhausted: bool = False,
+    retry_delay: float = 0, unsupported_format: bool = False,
+) -> LLMUnavailable:
     """Translate an SDK status without exposing its request or response body."""
     if status == 429:
-        return LLMRateLimited(f"{provider} rate limited")
+        attempt = current_request.get()
+        headers = attempt.rate_limits if attempt else {}
+        cause = "quota_exhausted" if quota_exhausted else "unknown"
+        for counter in ("requests", "tokens"):
+            if headers.get(f"x-ratelimit-remaining-{counter}") == "0":
+                cause = "quota_exhausted"
+        return LLMRateLimited(
+            f"{provider} rate limited", cooldown=max(retry_delay, cooldown_seconds(headers)), cause=cause,
+        )
     if status in (408, 504):
         return LLMTimeout(f"{provider} timed out")
-    return LLMUnavailable(f"{provider} request failed" + (f" (HTTP {status})" if status else ""))
+    message = f"{provider} request failed" + (f" (HTTP {status})" if status else "")
+    if status in (401, 403):
+        return LLMAuthenticationFailed(message)
+    if unsupported_format or status == 415:
+        return LLMUnsupportedFormat(message)
+    if status in (400, 404, 405, 413, 422):
+        return LLMInvalidConfiguration(message)
+    if status is not None and 500 <= status < 600:
+        return LLMUnavailable(message)
+    return LLMUnknownFailure(message)

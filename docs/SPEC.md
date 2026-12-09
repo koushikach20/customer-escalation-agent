@@ -246,7 +246,7 @@ Rules built into the schema, so a bad answer fails validation instead of reachin
 
 - Reads (policy search, order, shipment, payments, refund history): timeout, retry twice with backoff, then escalate with the reason tool\_failure.
 - Writes: retry once with the same idempotency key, then escalate, so a retry can never pay twice.
-- LLM calls: retry, then the Groq fallback, then escalate.
+- LLM calls: retry transient primary failures twice, then try an enabled fallback once. Service routing skips rate-limited providers during a known cooldown. Evaluation stops on the first 429.
 - A schema failure or an ungrounded draft is repaired or redrafted once, then escalated.
 - A maximum step limit forces escalation, so no path can loop forever.
 - Checkpointing so a request waiting for approval survives a restart.
@@ -274,8 +274,7 @@ Rules built into the schema, so a bad answer fails validation instead of reachin
 
 | Layer | Choice | Notes |
 | --- | --- | --- |
-| Primary LLM | Gemini 3.8 Flash (free tier) | Check the quota in the AI Studio console; free-tier data may be used by Google, so synthetic data only |
-| Fallback LLM | GPT-OSS 120B on Groq (free tier) | Free limits are small (about 8K tokens a minute and 200K a day at the time of writing): fallback and small tests only |
+| LLM providers | Gemini and Groq | Defaults to Gemini primary and Groq fallback. Groq-only with GPT-OSS 120B is the recommended development configuration. Set model IDs in the environment and check access and quotas in each provider's console. With the Gemini free tier, use only synthetic data. |
 | Model wrapper | One interface over both providers | Cache responses during development to save quota |
 | Orchestration | LangGraph | SQLite checkpointer so approval pauses survive a restart |
 | Retrieval | ChromaDB, all-MiniLM-L6-v2, BM25 | Short chunks by policy section; hybrid keyword plus semantic search; index built ahead of time; if torch does not fit the Render 512 MB limit, query embedding may move to an ONNX build of the same model |

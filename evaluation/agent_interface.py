@@ -52,6 +52,14 @@ class ProviderUsage(Contract):
     input_tokens: int | None = None
     output_tokens: int | None = None
     total_tokens: int | None = None
+    attempt_id: str | None = None
+    http_status: int | None = None
+    latency_ms: float | None = None
+    routing: str | None = None
+    blocked: bool = False
+    rate_limits: dict[str, str] = Field(default_factory=dict)
+    rate_limit_cause: str | None = None
+    cooldown_seconds: float | None = None
 
 
 class RankedPolicyHit(PolicyCitation):

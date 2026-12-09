@@ -9,7 +9,6 @@ from functools import partial
 from importlib import import_module
 from typing import Annotated
 
-import httpx
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -21,6 +20,7 @@ from agent.nodes import GraphDeps
 from core.audit import AuditStore, AuditUnavailable
 from core.config import Settings
 from core.contracts import ApprovalDecision, ApprovalRequest, ApprovalStatus, AuditEvent
+from core.llm.providers import open_providers
 from core.llm.router import FallbackLLM
 from domain.refunds.contracts import ResolveRequest, ResolveResponse
 from domain.refunds.risk_policy import ApproverRole, hard_escalation_reasons
@@ -39,14 +39,7 @@ def _request_id(value: str) -> str:
 
 
 def _default_deps(settings: Settings, resources: ExitStack) -> GraphDeps:
-    from core.llm.gemini import GeminiLLM
-    from core.llm.groq_client import GroqLLM
-
-    clients = [resources.enter_context(httpx.Client()) for _ in range(2)]
-    llm = FallbackLLM(
-        GeminiLLM(settings, http_client=clients[0]), GroqLLM(settings, http_client=clients[1]),
-        stop_on_rate_limit=True,
-    )
+    llm = FallbackLLM(*resources.enter_context(open_providers(settings)))
     # Load embedding dependencies before starting the shared worker's warm-up deadline.
     import_module("sentence_transformers")
     worker = PolicyWorker(partial(build_policy_search, settings), settings.eval_retrieval_warmup_timeout_seconds)

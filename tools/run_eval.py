@@ -34,10 +34,11 @@ def main() -> int:
         from core.config import Settings
         from evaluation.agents.real import RealAgent
 
-        settings = Settings.from_env()
-        if not all((settings.gemini_api_key, settings.gemini_model,
-                    settings.groq_api_key, settings.groq_model)):
-            parser.error("Set Gemini and Groq API keys and model names for the live evaluation.")
+        try:
+            settings = Settings.from_env()
+            settings.require_provider_credentials()
+        except ValueError:
+            parser.error("Check LLM provider selection and set the enabled providers' API keys and model IDs.")
         agent = RealAgent(settings)
     else:
         agent = OracleAgent() if args.agent == "oracle" else NullAgent()
