@@ -82,18 +82,21 @@ Set `LLM_PRIMARY_PROVIDER` to `gemini` or `groq`. Set
 `LLM_FALLBACK_PROVIDER` to the other provider or `none`. The defaults are
 `gemini` and `groq`. Only enabled providers need an API key and model ID.
 
-For Groq-only development, set these values in your local `.env` and supply
-`GROQ_API_KEY` privately.
+R3 recommends Gemini 3.5 Flash-Lite as primary and Groq GPT-OSS 120B as
+fallback. Supply the enabled providers' existing keys privately. Use only
+synthetic data with the Gemini free tier.
 
 ```dotenv
-LLM_PRIMARY_PROVIDER=groq
-LLM_FALLBACK_PROVIDER=none
+LLM_PRIMARY_PROVIDER=gemini
+LLM_FALLBACK_PROVIDER=groq
+GEMINI_MODEL=gemini-3.5-flash-lite
 GROQ_MODEL=openai/gpt-oss-120b
+GROQ_RESPONSE_FORMAT=auto
 ```
 
-To add Gemini as fallback, set `LLM_FALLBACK_PROVIDER=gemini` and supply
-`GEMINI_API_KEY` and your existing `GEMINI_MODEL`. Check model access and
-active limits for your project before live testing.
+Set `LLM_FALLBACK_PROVIDER=none` for an isolated provider evaluation. Groq can
+also run as the primary, and Gemini 3.8 Flash remains a configurable
+alternative. Check model access and active limits before live testing.
 [Groq models](https://console.groq.com/docs/models)
 [Groq rate limits](https://console.groq.com/docs/rate-limits)
 [Google AI Studio limits](https://aistudio.google.com/rate-limit)
@@ -102,11 +105,14 @@ The router retries primary timeouts, connection failures and provider
 unavailability at most twice with short backoff. It skips same-provider retries
 for authentication, permission, invalid requests, unsupported formats, unknown
 failures and 429s. The enabled fallback gets one routing attempt. Structured
-output can get a separate bounded repair. Groq uses JSON object mode and
-local Pydantic validation. Strict native JSON Schema requires all object
-properties to be listed as required and `additionalProperties: false` on
-every object. The existing schemas include defaulted properties outside their
-required lists, such as `ParsedIntent.order_id` and `VerifierReport.checked_at`.
+output can get a separate bounded repair. Groq defaults to `GROQ_RESPONSE_FORMAT=json_object`
+and always validates locally with Pydantic. Use `auto` for full live evaluation.
+It selects native strict `json_schema` for `ParsedIntent` and JSON Object Mode
+for `DraftResolution` and `VerifierReport` before any HTTP request. Explicit
+`json_schema` rejects unsupported schemas before dispatch. Repairs retain the
+selected format. A provider failure never triggers a format downgrade.
+Telemetry reports the selected format and cache entries are shared only when
+the actual format and schema match.
 [Groq structured outputs](https://console.groq.com/docs/structured-outputs)
 
 A service 429 can route to fallback. The router skips a rate-limited provider
@@ -139,3 +145,8 @@ attempt metadata is available in the evaluation JSON and at INFO on the
 HTTP status, validation outcome, usage when reported, and allowlisted quota
 metadata. Provider availability, account limits and live decision quality
 require manual verification.
+
+Follow the [S4/S5 FastAPI acceptance commands](docs/api.md#r3-live-acceptance)
+for the isolated approval and escalation demonstration. The
+[R3 evaluation notes](docs/eval_results.md#r3-final-conditional-acceptance)
+record the completed fallback experiments and the remaining live-quality limits.

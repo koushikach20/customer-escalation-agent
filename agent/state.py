@@ -12,6 +12,7 @@ class AgentState(TypedDict, total=False):
     """A request, its evidence, and the progress of its resolution."""
 
     request: Required[ResolveRequest]
+    raw_parsed_intent: ParsedIntent
     parsed_intent: ParsedIntent
     policy_hits: list[PolicyHit]
     tool_results: dict[str, ToolResult]

@@ -118,6 +118,30 @@ def test_no_draft_batch_reports_unmeasured_target(tmp_path: Path) -> None:
     _, _, passed = write_reports(oracle_run, "oracle", tmp_path)
     assert passed and aggregate(oracle_run.scores)["groundedness_passed"] == len(cases)
 
+
+@pytest.mark.parametrize("source,key,passed,grounded", [
+    ("live_llm_judge", None, True, True),
+    ("live_llm_judge", "saved-after-dispatch", False, False),
+    ("cached_llm_judge", "reused", True, True),
+    ("oracle_fixture", None, True, True),
+    (None, "key-without-provenance", True, False),
+    ("live_llm_judge", None, None, False),
+])
+def test_groundedness_provenance_is_independent_of_cache_key(
+    source: str | None, key: str | None, passed: bool | None, grounded: bool,
+) -> None:
+    """Count only passing attributed verdicts, while retaining the draft denominator."""
+    case = next(case for case in load_golden() if case.id == "S1")
+    record = OracleAgent().run(case).model_copy(update={
+        "verifier_source": source, "verifier_cache_key": key,
+        "verifier": None if passed is None else VerifierReport(
+            passed=passed, groundedness_score=0.95 if passed else 0.86,
+        ),
+    })
+    score = score_case(case, record)
+    assert score.checks["groundedness"] is grounded
+    assert aggregate([score])["groundedness_applicable"] == 1
+
 def test_reuse_preserves_ranked_hits_and_scores(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Compare a new retriever and a reused one on an unchanged local index."""
     def embed(texts: list[str]) -> list[list[float]]:

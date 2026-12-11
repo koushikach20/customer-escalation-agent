@@ -19,6 +19,7 @@ class Settings(BaseModel):
     gemini_model: str = ""
     groq_api_key: SecretStr | None = None
     groq_model: str = ""
+    groq_response_format: Literal["json_object", "json_schema", "auto"] = "json_object"
     llm_primary_provider: ProviderName = "gemini"
     llm_fallback_provider: ProviderName | Literal["none"] = "groq"
     mock_backend_url: str = "http://localhost:8001"

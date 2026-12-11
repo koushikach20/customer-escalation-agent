@@ -88,7 +88,20 @@ class Workflow:
 
 def response(state: AgentState) -> ResolveResponse:
     """Render the existing public response contract."""
+    resolution = state.get("resolution")
+    if resolution is not None and resolution.customer_message_draft is not None:
+        refund = next((action for action in resolution.proposed_actions if action.tool == "issue_refund"), None)
+        if refund is not None and not any(
+            event.type == AuditEventType.ACTION_EXECUTED
+            and event.actor == "tool:issue_refund"
+            and event.payload.get("idempotency_key") == refund.args["idempotency_key"]
+            and event.payload.get("outcome") == "confirmed"
+            for event in state.get("audit_events", [])
+        ):
+            resolution = resolution.model_copy(update={
+                "customer_message_draft": "A refund is proposed. Confirmation follows approval and successful issuance.",
+            })
     return ResolveResponse(
         request_id=state["request"].request_id, status=state["status"],
-        resolution=state.get("resolution"), approval=state.get("approval"), verifier=state.get("verifier"),
+        resolution=resolution, approval=state.get("approval"), verifier=state.get("verifier"),
     )

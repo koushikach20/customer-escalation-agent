@@ -11,7 +11,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Lock
 from time import perf_counter
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, TypeAdapter
 
@@ -230,6 +230,8 @@ class RealAgent:
         attempts: list[ProviderAttempt] = []
         tool_attempts: list[ToolAttempt] = []
         usage: list[ProviderUsage] = []
+        retrieval_queries: list[dict[str, Any]] = []
+        verification_cycles: list[dict[str, Any]] = []
         assert self._policy is not None
         with TemporaryDirectory() as directory, evaluation_adapters(self._settings) as adapters:
             db_path = Path(directory) / "eval.db"
@@ -251,6 +253,8 @@ class RealAgent:
                 focused_retriever=self._policy.query_plan,
                 hard_escalation_reasons=hard_escalation_reasons,
                 now=lambda: seed.REF,
+                record_retrieval=retrieval_queries.append,
+                record_verification=verification_cycles.append,
             ))
             request = ResolveRequest(
                 request_id=case.id, text=case.request_text, customer_id=case.customer_id,
@@ -268,6 +272,7 @@ class RealAgent:
         if any(event.payload.get("error") == LLMRateLimited.__name__ for event in events):
             error = LLMRateLimited.__name__
         key = state.get("verifier_cache_key")
+        settled_verification = next((cycle for cycle in reversed(verification_cycles) if "verifier" in cycle), {})
         attempt_counts = Counter(attempt.call_id for attempt in tool_attempts)
         return RunRecord(
             request_id=case.id, resolution=state.get("resolution"),
@@ -287,11 +292,14 @@ class RealAgent:
                 for rank, hit in enumerate(state.get("policy_hits", []), 1)
             ],
             parsed_intent=state.get("parsed_intent"),
+            raw_parsed_intent=state.get("raw_parsed_intent"),
+            effective_missing_info=state.get("missing_info", []),
             draft_produced=state.get("draft_produced", False),
             verification_reached=(state.get("verification_reached", False)
                                   or any(entry.stage == "VerifierReport" for entry in usage)),
             provider_usage=usage, audit_events=events, verifier=state.get("verifier"),
-            verifier_source="cached_llm_judge" if key else None, verifier_cache_key=key,
+            verifier_source=settled_verification.get("source"), verifier_cache_key=key,
+            retrieval_queries=retrieval_queries, verification_cycles=verification_cycles,
             provider=(fallback.provider_used if fallback else None) or primary.provider_used, provider_attempts=attempts,
             approver=state.get("approver"), retrieval_hits=[
                 hit.citation() for hit in state.get("policy_hits", [])
