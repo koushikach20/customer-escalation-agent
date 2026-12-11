@@ -52,6 +52,20 @@ class ProviderUsage(Contract):
     input_tokens: int | None = None
     output_tokens: int | None = None
     total_tokens: int | None = None
+    attempt_id: str | None = None
+    http_status: int | None = None
+    latency_ms: float | None = None
+    routing: str | None = None
+    blocked: bool = False
+    rate_limits: dict[str, str] = Field(default_factory=dict)
+    rate_limit_cause: str | None = None
+    cooldown_seconds: float | None = None
+    response_format: str | None = None
+    provider_error_code: str | None = None
+    provider_error_type: str | None = None
+    provider_error_category: str | None = None
+    failed_generation_present: bool | None = None
+    provider_request_id: str | None = None
 
 
 class RankedPolicyHit(PolicyCitation):
@@ -72,6 +86,8 @@ class RunRecord(Contract):
     logical_tool_calls: list[LogicalToolCall] = Field(default_factory=list)
     ranked_policy_hits: list[RankedPolicyHit] = Field(default_factory=list)
     parsed_intent: ParsedIntent | None = None
+    raw_parsed_intent: ParsedIntent | None = None
+    effective_missing_info: list[str] = Field(default_factory=list)
     draft_produced: bool = False
     verification_reached: bool = False
     provider_usage: list[ProviderUsage] = Field(default_factory=list)
@@ -80,8 +96,10 @@ class RunRecord(Contract):
     post_response_cleanup_seconds: float | None = None
     audit_events: list[AuditEvent] = Field(default_factory=list)
     verifier: VerifierReport | None = None
-    verifier_source: Literal["cached_llm_judge", "oracle_fixture"] | None = None
+    verifier_source: Literal["live_llm_judge", "cached_llm_judge", "oracle_fixture"] | None = None
     verifier_cache_key: str | None = Field(default=None, min_length=1)
+    retrieval_queries: list[dict[str, Any]] = Field(default_factory=list)
+    verification_cycles: list[dict[str, Any]] = Field(default_factory=list)
     provider: str | None = None
     provider_attempts: list[ProviderAttempt] = Field(default_factory=list)
     approver: str | None = None

@@ -17,10 +17,14 @@ class DiskCache:
 
     @staticmethod
     def key(
-        provider: str, model: str, system: str, user: str, schema: str, temperature: float = 0
+        provider: str, model: str, system: str, user: str, schema: str, temperature: float = 0,
+        *, native_format: str | None = None,
     ) -> str:
         """Hash every input that can change the response."""
-        data = json.dumps([provider, model, system, user, schema, temperature])
+        identity = [provider, model, system, user, schema, temperature]
+        if native_format is not None:
+            identity.append(native_format)
+        data = json.dumps(identity)
         return hashlib.sha256(data.encode("utf-8")).hexdigest()
 
     def get(self, key: str, schema: type[ModelT]) -> LLMResult[ModelT] | None:

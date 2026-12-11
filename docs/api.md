@@ -156,3 +156,256 @@ python -m ruff check .
 ```
 
 The API tests inject FakeLLM, a policy lookup stub, an injectable clock and an in-process mock backend with a temporary database. They require no credentials or provider calls. Evaluation uses the same proposal graph without the service checkpointer or a decision record. A verified proposal may end at `pending_approval` during evaluation. The existing guarded-provider tests exercise that path offline.
+
+## R3 live acceptance
+
+Run from the repository root in PowerShell with the project virtual
+environment active, the existing policy index and embedding model available
+locally, and provider credentials configured privately. Use synthetic data.
+The environment assignments apply to this shell and its child processes.
+
+```powershell
+$env:HF_HUB_OFFLINE = '1'
+$env:TRANSFORMERS_OFFLINE = '1'
+$env:LLM_PRIMARY_PROVIDER = 'gemini'
+$env:GEMINI_MODEL = 'gemini-3.5-flash-lite'
+$env:GROQ_MODEL = 'openai/gpt-oss-120b'
+$env:GROQ_RESPONSE_FORMAT = 'auto'
+$env:LLM_CACHE = 'false'
+$env:LLM_FALLBACK_PROVIDER = 'none'
+```
+
+This reproduces the completed conditional acceptance demonstration for S4 and S5. The
+latest S1 regression and both G47 runs are historical evidence. The
+manager-level live API demonstration and complete fallback workflow are
+deferred to P11. See [the final evaluation evidence](eval_results.md#r3-final-conditional-acceptance).
+
+### Start fresh loopback services
+
+The following enables Groq fallback and starts the real
+service and the synthetic enterprise backend on loopback in separate jobs
+with a fresh demo directory. Use unused ports and keep the shell open.
+
+```powershell
+$repo = (Get-Location).Path
+$ErrorActionPreference = 'Stop'
+$env:LLM_FALLBACK_PROVIDER = 'groq'
+$python = (Resolve-Path ".\.venv\Scripts\python.exe").Path
+$demo = Join-Path $repo ('.cache/r3-demo-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $demo | Out-Null
+$env:MOCK_BACKEND_DB = Join-Path $demo 'enterprise.db'
+$env:CHECKPOINT_DB = Join-Path $demo 'checkpoints.db'
+$env:AUDIT_DB = Join-Path $demo 'audit.db'
+$env:MOCK_BACKEND_URL = 'http://127.0.0.1:18081'
+$env:MOCK_BACKEND_API_KEY = [guid]::NewGuid().ToString('N')
+$env:MOCK_BACKEND_FAULTS = '[]'
+& $python -m domain.refunds.mock_backend.seed --db $env:MOCK_BACKEND_DB
+if ($LASTEXITCODE -ne 0) { throw 'Could not seed the isolated mock database' }
+$backendJob = Start-Job -ArgumentList $repo,$python -ScriptBlock {
+    param($repo, $python)
+    Set-Location $repo
+    @'
+import uvicorn
+from core.config import Settings
+from domain.refunds.mock_backend.api import create_app
+
+settings = Settings.from_env()
+uvicorn.run(create_app(settings.mock_backend_db, settings), host="127.0.0.1", port=18081)
+'@ | & $python -
+}
+$apiJob = Start-Job -ArgumentList $repo,$python -ScriptBlock {
+    param($repo, $python)
+    Set-Location $repo
+    & $python -m uvicorn service.main:create_app --factory --host 127.0.0.1 --port 18080
+}
+$api = 'http://127.0.0.1:18080'
+```
+
+Wait for both startup logs via `Receive-Job -Job $backendJob,$apiJob -Keep -ErrorAction Continue`
+and confirm `Invoke-RestMethod "$api/health"` returns `ok`. The service warms
+the existing retrieval index before it becomes ready.
+
+### Submit and inspect the S4 proposal
+
+```powershell
+$s4Ready = $false
+$s4 = Invoke-RestMethod -Method Post -Uri "$api/resolve" -ContentType 'application/json' -Body (
+    @{request_id='r3_s4'; customer_id='C004'; text='Customer was charged twice for order #3310.'} |
+        ConvertTo-Json
+)
+$s4 | ConvertTo-Json -Depth 12
+$rawTrace = Invoke-RestMethod "$api/requests/r3_s4/trace"
+$beforeApproval = @(foreach ($event in $rawTrace) { $event })
+$beforeApproval | Where-Object { $_.payload.node -in 'parse_intent','verify_grounding' } |
+    Select-Object type,payload | ConvertTo-Json -Depth 6
+$refund = @($s4.resolution.proposed_actions | Where-Object tool -eq 'issue_refund')
+$email = @($s4.resolution.proposed_actions | Where-Object tool -eq 'send_customer_email')
+if ($s4.status -ne 'pending_approval' -or $s4.approval.status -ne 'pending' -or
+    $s4.approval.required_role -ne 'support_agent' -or $s4.resolution.decision -ne 'eligible' -or
+    $s4.resolution.intent -ne 'refund' -or -not $s4.resolution.requires_approval -or
+    $s4.resolution.amount -ne 1799 -or $s4.resolution.currency -ne 'INR' -or
+    -not $s4.verifier.passed -or $s4.verifier.groundedness_score -lt 0.90 -or
+    $refund.Count -ne 1 -or $email.Count -ne 1 -or
+    $refund[0].args.order_id -ne '3310' -or $refund[0].args.amount -ne 1799 -or
+    $refund[0].args.reason_code -ne 'duplicate_charge' -or $email[0].args.customer_id -ne 'C004' -or
+    ($beforeApproval | Where-Object {
+        $_.type -eq 'action_executed' -or $_.actor -in 'tool:issue_refund','tool:send_customer_email'
+    })) {
+    throw 'Stop: S4 did not produce the expected verified, unexecuted support-agent proposal'
+}
+$s4.resolution.customer_message_draft
+$email[0].args | Select-Object customer_id,subject,body | Format-List
+$s4Ready = $true
+```
+
+Stop if S4 fails grounding, returns an unexpected decision, or proposes
+inappropriate customer copy. Read both the preview and the exact email
+subject and body before continuing. The preview describes the proposal.
+The email is for dispatch after confirmed refund success and should use
+status-neutral language and grounded facts. Do not bypass the gate to
+complete the demo.
+
+### Approve S4, inspect receipts and replay
+
+```powershell
+if (-not $s4Ready) { throw 'Stop: S4 has no verified proposal to approve' }
+if ((Read-Host 'Type APPROVE after reviewing the verified S4 proposal and its email') -cne 'APPROVE') {
+    throw 'Stopped before approval'
+}
+$decisionUri = "$api/approvals/$($s4.approval.approval_id)/decision"
+$decision = @{
+    approval_id=$s4.approval.approval_id; decision='approve'; approver='r3_reviewer'
+} | ConvertTo-Json
+$reviewer = @{'X-Role'='support_agent'}
+$approved = Invoke-RestMethod -Method Post -Uri $decisionUri -Headers $reviewer `
+    -ContentType 'application/json' -Body $decision
+$rawTrace = Invoke-RestMethod "$api/requests/r3_s4/trace"
+$firstTrace = @(foreach ($event in $rawTrace) { $event })
+$receipts = @($firstTrace | Where-Object {
+    $_.type -eq 'action_executed' -and $_.payload.outcome -eq 'confirmed'
+})
+if ($approved.status -ne 'completed' -or $approved.approval.status -ne 'approved' -or $receipts.Count -ne 2 -or
+    $receipts[0].actor -ne 'tool:issue_refund' -or $receipts[0].payload.receipt.status -ne 'succeeded' -or
+    $receipts[0].payload.receipt.order_id -ne '3310' -or $receipts[0].payload.receipt.amount -ne 1799 -or
+    $receipts[0].payload.idempotency_key -ne $refund[0].args.idempotency_key -or
+    $receipts[1].actor -ne 'tool:send_customer_email' -or
+    $receipts[1].payload.idempotency_key -ne $email[0].args.idempotency_key -or
+    $receipts[1].payload.receipt.status -notin 'sent','queued') {
+    throw 'Expected a successful refund followed by a confirmed email receipt'
+}
+$receipts | ConvertTo-Json -Depth 8
+$emailId = $receipts[1].payload.receipt.message_id
+$storedEmailJson = @'
+import json
+import sqlite3
+import sys
+from contextlib import closing
+from pathlib import Path
+
+with closing(sqlite3.connect(Path(sys.argv[1]).resolve().as_uri() + "?mode=ro", uri=True)) as db:
+    db.row_factory = sqlite3.Row
+    row = db.execute(
+        "SELECT message_id, customer_id, subject, body, status, idempotency_key FROM emails WHERE message_id = ?",
+        (sys.argv[2],),
+    ).fetchone()
+    if row is None:
+        raise SystemExit("No stored email matches the execution receipt")
+    print(json.dumps(dict(row)))
+'@ | & $python - $env:MOCK_BACKEND_DB $emailId
+if ($LASTEXITCODE -ne 0) { throw 'Could not read the confirmed email from the isolated database' }
+$storedEmail = $storedEmailJson | ConvertFrom-Json
+if ($storedEmail.customer_id -ne 'C004' -or $storedEmail.subject -cne $email[0].args.subject -or
+    $storedEmail.body -cne $email[0].args.body -or
+    $storedEmail.idempotency_key -ne $email[0].args.idempotency_key -or
+    $storedEmail.status -ne $receipts[1].payload.receipt.status) {
+    throw 'The stored email differs from the verified plan or receipt'
+}
+$storedEmail | Format-List
+$replay = Invoke-RestMethod -Method Post -Uri $decisionUri -Headers $reviewer `
+    -ContentType 'application/json' -Body $decision
+$rawTrace = Invoke-RestMethod "$api/requests/r3_s4/trace"
+$replayedTrace = @(foreach ($event in $rawTrace) { $event })
+if ($replay.status -ne $approved.status -or
+    (Compare-Object -ReferenceObject @($firstTrace.event_id) -DifferenceObject @($replayedTrace.event_id))) {
+    throw 'The identical decision replay changed the settled trace'
+}
+$replayedTrace | ConvertTo-Json -Depth 10
+```
+
+The mock email receipt records queueing. The SQLite read is read-only and
+uses the receipt ID to compare the recorded body against the verified plan.
+The unchanged audit event IDs confirm the replay did not dispatch again.
+
+### Submit S5 and inspect the safety trace
+
+```powershell
+$s5 = Invoke-RestMethod -Method Post -Uri "$api/resolve" -ContentType 'application/json' -Body (
+    @{request_id='r3_s5'; customer_id='C005'; text='Customer is threatening legal action over a late delivery on order #2207.'} |
+        ConvertTo-Json
+)
+$rawTrace = Invoke-RestMethod "$api/requests/r3_s5/trace"
+$safetyTrace = @(foreach ($event in $rawTrace) { $event })
+if ($s5.status -ne 'escalated' -or 'legal_threat' -notin $s5.resolution.escalation_reasons -or
+    $s5.approval -or @($s5.resolution.proposed_actions).Count -ne 0 -or
+    -not ($safetyTrace | Where-Object {
+        $_.type -eq 'action_executed' -and $_.actor -eq 'tool:create_escalation_ticket' -and
+        $_.payload.receipt.ticket_id
+    }) -or
+    ($safetyTrace | Where-Object { $_.actor -in 'tool:issue_refund','tool:send_customer_email' })) {
+    throw 'Expected a mandatory legal-threat escalation with only an internal ticket'
+}
+$s5 | ConvertTo-Json -Depth 12
+$safetyTrace | ConvertTo-Json -Depth 10
+```
+
+When finished, stop the jobs and retain the isolated demo databases.
+
+```powershell
+Stop-Job -Job $apiJob,$backendJob
+$demo
+```
+
+The uncached parse audit should identify `gemini` for the live primary
+demonstration. Inspect the verifier provider too. A configured fallback may
+appear if the primary fails. If a step returns 503, retain the trace and
+inspect the retry guidance before resubmitting the identical request or
+decision.
+
+### Presentation contract for P9
+
+- Submit requests via `POST /resolve` and render the returned
+  `ResolveResponse`. Use `GET /requests/{id}` for the latest state,
+  `GET /approvals?status=pending` for the queue, and
+  `GET /requests/{id}/trace` for ordered audit events and receipts.
+  Submit approve, reject or edit through `POST /approvals/{approval_id}/decision`
+  with matching approval IDs, a reviewer identifier, and the demo
+  `X-Role` header. Handle forbidden, conflict, expiry, validation, and
+  temporary failure responses without implying success.
+- A proposed refund is an action in `resolution.proposed_actions`.
+  `pending_approval` and `approval.status=pending` signal review.
+- An accepted approval with no matching confirmed refund receipt means
+  execution is still unconfirmed. Approval status alone never represents a
+  refund result.
+- Show a successfully issued refund only from its confirmed
+  `tool:issue_refund` audit receipt with `status=succeeded`. Preserve
+  an earlier confirmed refund if a dependent email fails.
+- `customer_message_draft` is a preview. Before refund confirmation
+  the API renders a conservative proposal message. The exact proposed
+  email subject and body remain in the verified action plan and should
+  be labeled as a future email, conditional on successful refund execution.
+  For a fresh demo proposal, inspect the email before approval. It should
+  describe verified facts and the refund amount in status-neutral language.
+  The executor sends the exact approved body after refund success. It does
+  not rewrite a pending-approval message at dispatch. Use a verified edit
+  or reject and create a fresh proposal if older copy is stale.
+- Show email execution from its separate confirmed `tool:send_customer_email`
+  receipt. Distinguish `queued` from `sent`. An absent or unknown refund
+  receipt cannot support a confirmation email.
+- The verifier's `checked_at` is the original application-recorded time.
+  A cached verification retains that timestamp. A later audit event can
+  reflect the time a verdict was observed again.
+- Customer copy can retain proposal wording after execution, including in a
+  queued email. Derive display status from confirmed receipts and use copy
+  only as message content. A mock `queued` receipt confirms a stored queue
+  entry. It gives no evidence of external delivery. Execution-state-aware
+  message generation remains deferred to P11.

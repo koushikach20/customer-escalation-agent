@@ -53,3 +53,14 @@ def test_settings_rejects_invalid_boolean(monkeypatch: pytest.MonkeyPatch) -> No
 
     with pytest.raises(ValidationError, match="llm_cache"):
         Settings.from_env()
+
+
+@pytest.mark.parametrize("primary,fallback", [("none", "groq"), ("gemini", "other"), ("groq", "groq")])
+def test_invalid_provider_selection(monkeypatch: pytest.MonkeyPatch, primary: str, fallback: str) -> None:
+    """Reject unsupported and duplicate providers without exposing input secrets."""
+    monkeypatch.setenv("LLM_PRIMARY_PROVIDER", primary)
+    monkeypatch.setenv("LLM_FALLBACK_PROVIDER", fallback)
+    monkeypatch.setenv("GROQ_API_KEY", "fake-secret")
+    with pytest.raises(ValidationError) as error:
+        Settings.from_env()
+    assert "fake-secret" not in str(error.value)

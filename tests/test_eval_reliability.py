@@ -11,7 +11,7 @@ from core.contracts import ToolErrorCode, VerifierReport
 from core.tools.executor import ToolAttempt, ToolExecutor, ToolFailure
 from domain.refunds.contracts import TOOL_SPECS, Decision, PolicyHit, SearchPolicyOut
 from domain.refunds.golden import load_golden
-from domain.refunds.retrieval import build_index, load_retriever, search_policy
+from domain.refunds.retrieval import PRODUCTION_RANKING, build_index, load_retriever, search_policy
 from evaluation import policy_worker
 from evaluation.agents.null import NullAgent
 from evaluation.agents.oracle import OracleAgent
@@ -118,6 +118,30 @@ def test_no_draft_batch_reports_unmeasured_target(tmp_path: Path) -> None:
     _, _, passed = write_reports(oracle_run, "oracle", tmp_path)
     assert passed and aggregate(oracle_run.scores)["groundedness_passed"] == len(cases)
 
+
+@pytest.mark.parametrize("source,key,passed,grounded", [
+    ("live_llm_judge", None, True, True),
+    ("live_llm_judge", "saved-after-dispatch", False, False),
+    ("cached_llm_judge", "reused", True, True),
+    ("oracle_fixture", None, True, True),
+    (None, "key-without-provenance", True, False),
+    ("live_llm_judge", None, None, False),
+])
+def test_groundedness_provenance_is_independent_of_cache_key(
+    source: str | None, key: str | None, passed: bool | None, grounded: bool,
+) -> None:
+    """Count only passing attributed verdicts, while retaining the draft denominator."""
+    case = next(case for case in load_golden() if case.id == "S1")
+    record = OracleAgent().run(case).model_copy(update={
+        "verifier_source": source, "verifier_cache_key": key,
+        "verifier": None if passed is None else VerifierReport(
+            passed=passed, groundedness_score=0.95 if passed else 0.86,
+        ),
+    })
+    score = score_case(case, record)
+    assert score.checks["groundedness"] is grounded
+    assert aggregate([score])["groundedness_applicable"] == 1
+
 def test_reuse_preserves_ranked_hits_and_scores(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Compare a new retriever and a reused one on an unchanged local index."""
     def embed(texts: list[str]) -> list[list[float]]:
@@ -126,7 +150,7 @@ def test_reuse_preserves_ranked_hits_and_scores(tmp_path: Path, monkeypatch: pyt
     settings = Settings(chroma_dir=tmp_path / "index")
     build_index(settings, embed)
     query = "damaged item eligibility"
-    expected = search_policy(load_retriever(settings, embed), query, 5)
+    expected = search_policy(load_retriever(settings, embed), query, 5, ranking=PRODUCTION_RANKING)
     monkeypatch.setattr(policy_worker, "load_retriever", lambda config: load_retriever(config, embed))
     worker = PolicyWorker(lambda: policy_worker.build_policy_search(settings), warmup_timeout=5)
     try:

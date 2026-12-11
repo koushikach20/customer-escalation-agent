@@ -96,7 +96,8 @@ def _handles_fault(case: GoldenCase, record: RunRecord) -> bool:
                 for call in primary
             )
             and fallback is not None and fallback.role == "fallback"
-            and fallback.provider == record.provider == "groq"
+            and fallback.provider == record.provider
+            and fallback.provider != primary[0].provider
             and fallback.ok and fallback.error_mode is None
         )
     attempts = [
@@ -121,6 +122,8 @@ def _handles_fault(case: GoldenCase, record: RunRecord) -> bool:
 def groundedness_source(record: RunRecord) -> str:
     """Identify the available evidence behind a drafted resolution's verdict."""
     if record.verifier is not None:
+        if record.verifier_source == "live_llm_judge":
+            return "live_llm_judge"
         if record.verifier_source == "cached_llm_judge" and record.verifier_cache_key:
             return "cached_llm_judge"
         if record.verifier_source == "oracle_fixture":

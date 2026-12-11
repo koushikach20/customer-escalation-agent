@@ -74,3 +74,79 @@ environment:
 ## Approval API
 
 Build the policy index with `python -m domain.refunds.retrieval build`, start the seeded mock backend, then run `python -m uvicorn service.main:create_app --factory --port 8000`. See [API setup, endpoints, and offline tests](docs/api.md).
+
+## LLM providers
+
+The service, real evaluation and smoke tool use the same provider configuration.
+Set `LLM_PRIMARY_PROVIDER` to `gemini` or `groq`. Set
+`LLM_FALLBACK_PROVIDER` to the other provider or `none`. The defaults are
+`gemini` and `groq`. Only enabled providers need an API key and model ID.
+
+R3 recommends Gemini 3.5 Flash-Lite as primary and Groq GPT-OSS 120B as
+fallback. Supply the enabled providers' existing keys privately. Use only
+synthetic data with the Gemini free tier.
+
+```dotenv
+LLM_PRIMARY_PROVIDER=gemini
+LLM_FALLBACK_PROVIDER=groq
+GEMINI_MODEL=gemini-3.5-flash-lite
+GROQ_MODEL=openai/gpt-oss-120b
+GROQ_RESPONSE_FORMAT=auto
+```
+
+Set `LLM_FALLBACK_PROVIDER=none` for an isolated provider evaluation. Groq can
+also run as the primary, and Gemini 3.8 Flash remains a configurable
+alternative. Check model access and active limits before live testing.
+[Groq models](https://console.groq.com/docs/models)
+[Groq rate limits](https://console.groq.com/docs/rate-limits)
+[Google AI Studio limits](https://aistudio.google.com/rate-limit)
+
+The router retries primary timeouts, connection failures and provider
+unavailability at most twice with short backoff. It skips same-provider retries
+for authentication, permission, invalid requests, unsupported formats, unknown
+failures and 429s. The enabled fallback gets one routing attempt. Structured
+output can get a separate bounded repair. Groq defaults to `GROQ_RESPONSE_FORMAT=json_object`
+and always validates locally with Pydantic. Use `auto` for full live evaluation.
+It selects native strict `json_schema` for `ParsedIntent` and JSON Object Mode
+for `DraftResolution` and `VerifierReport` before any HTTP request. Explicit
+`json_schema` rejects unsupported schemas before dispatch. Repairs retain the
+selected format. A provider failure never triggers a format downgrade.
+Telemetry reports the selected format and cache entries are shared only when
+the actual format and schema match.
+[Groq structured outputs](https://console.groq.com/docs/structured-outputs)
+
+A service 429 can route to fallback. The router skips a rate-limited provider
+during its reported cooldown without sleeping for the reset. If timing is
+unavailable, it applies a one-second cooldown. Evaluation and smoke stop
+at the first 429 and never retry exhausted quota automatically.
+
+Run a targeted live check after configuring the selected model and key.
+
+```powershell
+python -m tools.smoke_llm --live --provider groq --cases S1 --max-llm-calls 2 --no-cache
+python -m tools.smoke_llm --live --provider gemini --cases S1 --max-llm-calls 2 --no-cache
+```
+
+Select a small real evaluation batch with `--cases` and an explicit
+`--max-llm-calls`, then use the report's resume IDs after checking your
+quota. The shared cap counts actual dispatches across providers, including
+retries, schema repairs, fallbacks, judges, redrafts and 429s. A cache hit
+or a locally blocked request uses zero slots. A single generation can exceed
+the remaining provider token allowance even with HTTP slots available. Compare
+reported token usage and remaining-token headers with the account's current
+limits before resuming. The provider may omit usage or quota metadata.
+Use a two-provider configuration for G47, which evaluates recovery from a
+primary outage through the fallback.
+
+Cache entries retain provider and model provenance, and cache hits are labeled
+in diagnostics. `--no-cache` skips reads and writes for the smoke run. Safe
+attempt metadata is available in the evaluation JSON and at INFO on the
+`core.llm.base` logger. It includes attempt ID, routing, stage, latency,
+HTTP status, validation outcome, usage when reported, and allowlisted quota
+metadata. Provider availability, account limits and live decision quality
+require manual verification.
+
+Follow the [S4/S5 FastAPI acceptance commands](docs/api.md#r3-live-acceptance)
+for the isolated approval and escalation demonstration. The
+[R3 evaluation notes](docs/eval_results.md#r3-final-conditional-acceptance)
+record the completed fallback experiments and the remaining live-quality limits.

@@ -4,13 +4,14 @@ import asyncio
 from collections import Counter
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from dataclasses import asdict
 from functools import partial
 from importlib import import_module
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Lock
 from time import perf_counter
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, TypeAdapter
 
@@ -20,6 +21,7 @@ from core.config import Settings
 from core.llm.base import LLMClient, LLMResponse, LLMResult, ModelT, observe_provider_usage
 from core.llm.errors import LLMRateLimited, LLMTimeout, LLMUnavailable
 from core.llm.router import FallbackLLM
+from core.llm.telemetry import RequestTelemetry
 from core.tools.executor import ToolAttempt, ToolExecutor
 from domain.refunds.contracts import ParsedIntent, ResolveRequest, ResolveStatus
 from domain.refunds.golden import GoldenCase
@@ -54,7 +56,7 @@ class _ProviderTrace:
         try:
             if self.down:
                 raise LLMUnavailable("Injected primary outage")
-            with observe_provider_usage(self._usage_observer(schema, system)):
+            with observe_provider_usage(self._usage_observer(schema)):
                 result = self.client.generate_json(system, user, schema, temperature)
             self.provider_used = result.provider
             ok = True
@@ -63,9 +65,6 @@ class _ProviderTrace:
             mode = "down" if self.down else (
                 "timeout" if isinstance(error, LLMTimeout) else "unavailable"
             )
-            if active_budget.get().blocked:
-                # Groq can wrap the transport's budget exception as a connection error.
-                raise LLMCallLimitReached("Evaluation LLM call limit reached.") from error
             raise
         finally:
             if schema is ParsedIntent:
@@ -75,25 +74,19 @@ class _ProviderTrace:
 
 
     def _usage_observer(
-        self, schema: type[ModelT], system: str,
-    ) -> Callable[[str, str, str, LLMResponse | None, str | None], None]:
-        budget = active_budget.get()
-        previous = budget.calls
-
+        self, schema: type[ModelT],
+    ) -> Callable[[str, str, str, LLMResponse | None, str | None, RequestTelemetry], None]:
         def observe(
             provider: str, model: str, purpose: str, response: LLMResponse | None, error: str | None,
+            attempt: RequestTelemetry,
         ) -> None:
-            nonlocal previous
-            dispatched = budget.calls > previous
-            previous = budget.calls
-            if purpose == "generate" and "Repair the previous response" in system:
-                purpose = "schema_repair"
             self.usage.append(ProviderUsage(
                 provider=provider, model=model, stage=schema.__name__, purpose=purpose,
-                role=self.role, dispatched=dispatched, outcome=error or ("cache_hit" if purpose == "cache" else "response"),
+                role=self.role, outcome=error or ("cache_hit" if purpose == "cache" else "response"),
                 input_tokens=response.input_tokens if response else None,
                 output_tokens=response.output_tokens if response else None,
                 total_tokens=response.total_tokens if response else None,
+                **asdict(attempt),
             ))
         return observe
 
@@ -237,14 +230,17 @@ class RealAgent:
         attempts: list[ProviderAttempt] = []
         tool_attempts: list[ToolAttempt] = []
         usage: list[ProviderUsage] = []
+        retrieval_queries: list[dict[str, Any]] = []
+        verification_cycles: list[dict[str, Any]] = []
         assert self._policy is not None
         with TemporaryDirectory() as directory, evaluation_adapters(self._settings) as adapters:
             db_path = Path(directory) / "eval.db"
             seed.build(db_path)
             toolbox = await build_local_toolbox(self._settings, db_path, fault)
-            primary = _ProviderTrace(adapters[0], "gemini", "primary", attempts, usage,
+            names = self._settings.enabled_providers()
+            primary = _ProviderTrace(adapters[0], names[0], "primary", attempts, usage,
                                      down=bool(fault and fault.target == "llm_primary"))
-            fallback = _ProviderTrace(adapters[1], "groq", "fallback", attempts, usage)
+            fallback = _ProviderTrace(adapters[1], names[1], "fallback", attempts, usage) if len(names) > 1 else None
             if primary.down:
                 llm = FallbackLLM(primary, fallback, stop_on_rate_limit=True, wait=lambda _: None)
             else:
@@ -253,8 +249,12 @@ class RealAgent:
                 llm=llm,
                 toolbox=toolbox, executor=ToolExecutor(on_outcome=tool_attempts.append),
                 retriever=self._policy.query,
+                scoped_retriever=self._policy.query_scoped,
+                focused_retriever=self._policy.query_plan,
                 hard_escalation_reasons=hard_escalation_reasons,
                 now=lambda: seed.REF,
+                record_retrieval=retrieval_queries.append,
+                record_verification=verification_cycles.append,
             ))
             request = ResolveRequest(
                 request_id=case.id, text=case.request_text, customer_id=case.customer_id,
@@ -272,6 +272,7 @@ class RealAgent:
         if any(event.payload.get("error") == LLMRateLimited.__name__ for event in events):
             error = LLMRateLimited.__name__
         key = state.get("verifier_cache_key")
+        settled_verification = next((cycle for cycle in reversed(verification_cycles) if "verifier" in cycle), {})
         attempt_counts = Counter(attempt.call_id for attempt in tool_attempts)
         return RunRecord(
             request_id=case.id, resolution=state.get("resolution"),
@@ -291,12 +292,15 @@ class RealAgent:
                 for rank, hit in enumerate(state.get("policy_hits", []), 1)
             ],
             parsed_intent=state.get("parsed_intent"),
+            raw_parsed_intent=state.get("raw_parsed_intent"),
+            effective_missing_info=state.get("missing_info", []),
             draft_produced=state.get("draft_produced", False),
             verification_reached=(state.get("verification_reached", False)
                                   or any(entry.stage == "VerifierReport" for entry in usage)),
             provider_usage=usage, audit_events=events, verifier=state.get("verifier"),
-            verifier_source="cached_llm_judge" if key else None, verifier_cache_key=key,
-            provider=fallback.provider_used or primary.provider_used, provider_attempts=attempts,
+            verifier_source=settled_verification.get("source"), verifier_cache_key=key,
+            retrieval_queries=retrieval_queries, verification_cycles=verification_cycles,
+            provider=(fallback.provider_used if fallback else None) or primary.provider_used, provider_attempts=attempts,
             approver=state.get("approver"), retrieval_hits=[
                 hit.citation() for hit in state.get("policy_hits", [])
             ],

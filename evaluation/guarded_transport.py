@@ -5,10 +5,11 @@ from contextlib import contextmanager
 
 import httpx
 
-from core.config import Settings
-from core.llm.gemini import GeminiLLM
-from core.llm.groq_client import GroqLLM
-from evaluation.budget import LLMCallBudget, active_budget
+from core.config import ProviderName, Settings
+from core.llm.base import JSONProvider
+from core.llm.providers import open_providers
+from core.llm.telemetry import current_request
+from evaluation.budget import LLMCallBudget, LLMCallLimitReached, active_budget
 
 
 class GuardedTransport(httpx.BaseTransport):
@@ -20,7 +21,13 @@ class GuardedTransport(httpx.BaseTransport):
 
     def handle_request(self, request: httpx.Request) -> httpx.Response:
         """Forward only requests that have reserved a slot."""
-        self._budget.reserve()
+        try:
+            self._budget.reserve()
+        except LLMCallLimitReached:
+            if (attempt := current_request.get()) is not None:
+                attempt.dispatched = False
+                attempt.blocked = True
+            raise
         return self._upstream.handle_request(request)
 
     def close(self) -> None:
@@ -34,17 +41,13 @@ def evaluation_adapters(
     *,
     gemini_upstream: httpx.BaseTransport | None = None,
     groq_upstream: httpx.BaseTransport | None = None,
-) -> Iterator[tuple[GeminiLLM, GroqLLM]]:
-    """Create both supported adapters with the active evaluation run's budget."""
+) -> Iterator[tuple[JSONProvider, ...]]:
+    """Guard all enabled adapters with the active run's shared budget."""
     budget = active_budget.get()
-    with (
-        httpx.Client(
-            transport=GuardedTransport(budget, gemini_upstream or httpx.HTTPTransport()),
-            timeout=30.0,
-        ) as gemini_client,
-        httpx.Client(
-            transport=GuardedTransport(budget, groq_upstream or httpx.HTTPTransport()),
-            timeout=30.0,
-        ) as groq_client,
-    ):
-        yield GeminiLLM(settings, http_client=gemini_client), GroqLLM(settings, http_client=groq_client)
+    upstreams = {"gemini": gemini_upstream, "groq": groq_upstream}
+    transports: dict[ProviderName, httpx.BaseTransport] = {
+        name: GuardedTransport(budget, upstreams[name] or httpx.HTTPTransport())
+        for name in settings.enabled_providers()
+    }
+    with open_providers(settings, transports=transports) as adapters:
+        yield adapters
