@@ -1,4 +1,4 @@
-# P9.1 frontend foundation
+# Frontend workflow
 
 The branch started at the R3 merge, `1736a6a`, with no existing UI directory. The FastAPI application factory builds a persistent LangGraph workflow backed by SQLite checkpoints and ordered audit events. The frontend uses the service only. The [R3 presentation contract](api.md#presentation-contract-for-p9) and [conditional acceptance](eval_results.md#r3-final-conditional-acceptance) apply.
 
@@ -26,7 +26,7 @@ The branch started at the R3 merge, `1736a6a`, with no existing UI directory. Th
 | Decision replay | POST same approval decision with matching body and valid role | Supported. Settled identical replay returns current state. A different decision conflicts. Audit and enterprise writes use durable idempotency keys. |
 | Errors | FastAPI JSON detail and applicable headers | 403 missing or insufficient role, 404 unknown record, 409 conflict, 410 expiry, 422 invalid input or edit, 503 busy or unavailable dependencies. Validation detail may be an array. Busy or audit outage provides Retry-After. Also handle unexpected HTTP responses, transport failures and local timeouts. |
 
-Use a browser-local index of IDs for P9.4, scoped to the configured API and labeled Local workspace history. Refresh records by ID and omit request text from the index. If global reporting becomes essential, seek approval for a paginated request summary endpoint first. Expose policy text or additional enterprise details only if the fields are essential and a scoped backend contract is approved.
+Browser-local workspace history is scoped to the configured API and retains at most 50 request IDs with first-attempt timestamps. Complaint and customer context from a successful submission stay in current-session memory only. Request lookup does not return the original payload. There is no cross-browser or global request listing.
 
 ## Architecture and local startup
 
@@ -40,11 +40,18 @@ npm.cmd ci
 npm.cmd run dev
 ```
 
-Open the URL printed by Vite. The default browser base is `/api`, proxied to `http://127.0.0.1:8000`. For the isolated R3 service, set `$env:API_PROXY_TARGET = 'http://127.0.0.1:18080'` before starting Vite. The frontend can open with FastAPI stopped and will show API unavailable. Health alone is connected to a page in P9.1. It polls every 30 seconds with a five-second timeout. Production hosting needs an SPA fallback and routing for the API prefix, or a configured `VITE_API_BASE_URL` and FastAPI CORS.
+Open the URL printed by Vite. The default browser base is `/api`, proxied to `http://127.0.0.1:8000`. For the isolated R3 service, set `$env:API_PROXY_TARGET = 'http://127.0.0.1:18080'` before starting Vite. The frontend can open with FastAPI stopped and will show API unavailable. The health indicator polls every 30 seconds with a five-second timeout. Production hosting needs an SPA fallback and routing for the API prefix, or a configured `VITE_API_BASE_URL` and FastAPI CORS.
+
+## Review the request lifecycle
+
+1. In **New request**, choose **S4 Duplicate charge** or **S5 Legal threat** to populate the form, then submit explicitly. The UUID is assigned before the POST and shown during processing. If a submission has an uncertain outcome, use **Check saved request**. An explicit resubmission after a 404 uses the same ID and payload. Refresh and lookup issue GET only.
+2. For an eligible S4, inspect the resolution, grounding, evidence and exact conditional email before opening the proposal from **Approvals** or the request detail. Enter a synthetic reviewer identifier and select the appropriate demo role. **Review decision** previews the action, and **Confirm** sends it. Rejection closes the proposal. Edit replaces the refund amount, executable email body or both, subject to server re-verification. Increases require a new resolution.
+3. Review **Execution evidence** and the ordered audit. Successful refunds require a matching confirmed succeeded receipt. Email and ticket receipts are shown separately. A queued email indicates a mock queue entry. An accepted proposal without a receipt remains unconfirmed, and a later email failure preserves a confirmed refund. After an ambiguous decision or a conflict, refresh before taking another action.
+4. For S5, inspect the mandatory escalation, inapplicable verifier and open internal ticket without any customer write. A generated customer message is displayed separately as preview content. The timeline uses UTC and preserves persisted event order.
+
+The offline Chrome integration used Vite on 15173 and the real FastAPI app factory on 18180 with the existing `tests.test_approval_api.Scenario` fixture. The fixture used seeded SQLite data, in-process ASGI enterprise tools and FakeLLM with scripted S4 duplicate-charge and S5 legal-threat inputs. A policy stub returned the two relevant citations. S4 was reviewed through the actual queue and confirmed in the browser, producing a succeeded refund and a queued email. S5 produced only an open internal ticket. Rejection, edit and failure paths are also exercised by mocked frontend tests and the backend suite. Real-provider browser verification is scheduled for P9.5.
 
 ## Remaining checkpoints
 
-1. **P9.2** Submit S4 and S5 with a client-generated stable request ID. Show a single processing state until the response returns. Recover by ID on ambiguity. Render structured intent, confidence, citations and available tool evidence. Render the actual grounding verdict and original checked_at, or explain when the verifier was inapplicable or its result unavailable. Distinguish hard rules, ungrounded output and tool failure.
-2. **P9.3** Connect the approval queue and confirmation flows. Preserve server expiry and role rules, and expose supported edits only. Use matching confirmed refund and email receipts independently. A later email error preserves a confirmed refund. Label drafts as previews and proposed email as conditional. Record mock queueing separately from sending. Verify S4 through approval, both receipts and replay, and verify S5 through the internal ticket with no approval or external action.
-3. **P9.4** Extend the per-request trace view into an audit explorer, add browser-local history and scenario entry points, and keep the dashboard limited to supported data. S4 and S5 have historical conditional acceptance. S1 remains live-variable and its final saved R3 regression failed.
-4. **P9.5** Test receipt matching, partial execution, expired approvals and recovery offline, then inspect responsive layouts, keyboard interaction and the production build. Run the S4/S5 end-to-end demonstrations in an isolated synthetic environment. P9.2 and P9.3 can share a vertical implementation with separate tests for proposal and execution. P9.4 and P9.5 can overlap after the safety flows pass; dashboard work follows the S4/S5 demonstrations.
+1. **P9.4** Extend the per-request trace view into an audit explorer, expand local history navigation and keep dashboard metrics limited to supported data.
+2. **P9.5** Run real-provider S4 and S5 browser demonstrations in an isolated synthetic environment and finish accessibility and production acceptance. S1 remains live-variable and its final saved R3 regression failed.

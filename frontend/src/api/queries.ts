@@ -24,12 +24,12 @@ export function useRequest(id: string) {
   })
 }
 
-export function useTrace(id: string) {
+export function useTrace(id: string, ready = true) {
   return useQuery({
     ...workflowRead,
     queryKey: ['trace', id],
     queryFn: ({ signal }) => api.trace(id, signal),
-    enabled: Boolean(id),
+    enabled: Boolean(id) && ready,
   })
 }
 

@@ -29,17 +29,16 @@ it('shows live health and labels unavailable metrics', async () => {
   expect(screen.getByRole('link', { name: 'New request' }).getAttribute('aria-current')).toBe('page')
 })
 
-it('keeps the approvals placeholder usable with FastAPI down and does not submit decisions', async () => {
+it('reports an unavailable approval queue without submitting a decision', async () => {
   const fetch = renderWorkspace('/approvals', false)
   await screen.findByText('API unavailable')
-  const role = screen.getByRole<HTMLSelectElement>('combobox', { name: 'Demo reviewer role' })
-  fireEvent.change(role, { target: { value: 'manager' } })
-  expect(role.value).toBe('manager')
-  screen.getByText('Queue and decision controls are planned for P9.3.')
-  expect(fetch).toHaveBeenCalledTimes(1)
+  await screen.findByRole('alert')
+  screen.getByRole('combobox', { name: 'Approval status' })
+  expect(fetch).toHaveBeenCalledTimes(2)
 })
 
-it('preserves the identifier on the request detail route', () => {
-  renderWorkspace('/requests/demo_1')
+it('preserves the identifier on the request detail route', async () => {
+  renderWorkspace('/requests/demo_1', false)
   screen.getByText('Request ID: demo_1')
+  await screen.findByRole('alert')
 })

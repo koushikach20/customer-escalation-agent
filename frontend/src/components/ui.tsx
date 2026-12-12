@@ -27,8 +27,8 @@ export function Field({ label, id, ...props }: ComponentProps<'input'> & { label
   return <label className="field" htmlFor={id}>{label}<input id={id} {...props} /></label>
 }
 
-export function SectionCard({ title, children }: { title: string; children: ReactNode }) {
-  return <section className="card"><h2>{title}</h2>{children}</section>
+export function SectionCard({ title, children, id }: { title: string; children: ReactNode; id?: string }) {
+  return <section className="card" id={id}><h2>{title}</h2>{children}</section>
 }
 
 export function MetricCard({ label, value, detail }: { label: string; value: ReactNode; detail?: string }) {

@@ -1,6 +1,9 @@
 import { Route, Routes } from 'react-router-dom'
 import { Shell } from './components/Shell'
-import { ApprovalsPage, AuditPage, HistoryPage, NewRequestPage, NotFoundPage, OverviewPage, RequestPage, ScenariosPage } from './pages'
+import { AuditPage, HistoryPage, NotFoundPage, OverviewPage } from './pages'
+import { ApprovalsPage } from './workflow/Approvals'
+import { NewRequestPage, ScenariosPage } from './workflow/NewRequest'
+import { RequestPage } from './workflow/Request'
 
 export function App() {
   return <Routes>

@@ -38,8 +38,8 @@ type Options = {
 }
 
 function arrayResponse(body: unknown) { return Array.isArray(body) && body.every(isRecord) }
-function resolutionResponse(body: unknown) {
-  return isRecord(body) && typeof body.request_id === 'string'
+function resolutionResponse(body: unknown, requestId: string) {
+  return isRecord(body) && body.request_id === requestId
     && ['pending_approval', 'completed', 'escalated', 'failed'].some(status => status === body.status)
 }
 
@@ -89,10 +89,10 @@ export function createApiClient(base = import.meta.env.VITE_API_BASE_URL || '/ap
       { signal, timeout: 5_000 },
     ),
     resolve: (body: ResolveRequest & { request_id: string }) => request<ResolveResponse>(
-      '/resolve', resolutionResponse, { body, requestId: body.request_id },
+      '/resolve', value => resolutionResponse(value, body.request_id), { body, requestId: body.request_id },
     ),
     getRequest: (id: string, signal?: AbortSignal) => request<ResolveResponse>(
-      `/requests/${encodeURIComponent(id)}`, resolutionResponse, { signal, requestId: id },
+      `/requests/${encodeURIComponent(id)}`, value => resolutionResponse(value, id), { signal, requestId: id },
     ),
     trace: (id: string, signal?: AbortSignal) => request<AuditEvent[]>(
       `/requests/${encodeURIComponent(id)}/trace`, arrayResponse, { signal, requestId: id },
@@ -100,10 +100,11 @@ export function createApiClient(base = import.meta.env.VITE_API_BASE_URL || '/ap
     approvals: (status: ApprovalStatus = 'pending', signal?: AbortSignal) => request<ApprovalRequest[]>(
       `/approvals?status=${status}`, arrayResponse, { signal },
     ),
-    decide: (body: ApprovalDecision, role: DemoRole) => request<ResolveResponse>(
-      `/approvals/${encodeURIComponent(body.approval_id)}/decision`, resolutionResponse,
-      { body, role, requestId: body.approval_id.replace(/^appr_/, '') },
-    ),
+    decide: (body: ApprovalDecision, role: DemoRole) => {
+      const requestId = body.approval_id.replace(/^appr_/, '')
+      return request<ResolveResponse>(`/approvals/${encodeURIComponent(body.approval_id)}/decision`,
+        value => resolutionResponse(value, requestId), { body, role, requestId })
+    },
   }
 }
 
