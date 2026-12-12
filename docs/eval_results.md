@@ -636,3 +636,35 @@ attribution, the full 47-case evaluation, and remaining retrieval quality
 limitations, including the G41 and G15 misses. These items do not block P9.
 The stored verdicts and frozen R1 measurements remain the historical
 record. The last executed full test suite recorded 331 passing tests.
+
+## P9 live browser acceptance
+
+The December 12, 2026 browser demonstration covered the S4 duplicate-charge
+and S5 legal-threat workflows. The operator reported Vite and FastAPI with
+real hybrid retrieval, Gemini 3.5 Flash-Lite primary, Groq GPT-OSS 120B
+configured as fallback, and LLM caching disabled. Retained JSON and SQLite
+evidence establishes the following outcomes.
+
+- The initial S4 request, `648a9147-5132-4551-9bac-6b76a95734cb`, reached
+  support-agent approval in 8.726 seconds. Gemini verification failed at
+  0.80 with one unsupported claim, then passed after one bounded redraft
+  at 1.00 with zero unsupported claims. This request remained pending in
+  the retained evidence.
+- The completed S4 request, `caa96240-ae61-4a77-8a97-d23c7a231398`, recorded
+  an accepted support-agent edit. Gemini performed the initial intent and
+  graph verification stages. The edit re-verification passed at 1.00 and
+  its event has no provider field. The edit preserved the INR 1,799 amount
+  and replaced the email body. Its audit confirms refund success before
+  mock email queueing, then a completed response. The enterprise rows
+  match the receipts and accepted email. Queueing provides no delivery
+  evidence.
+- S5, `5ca9139a-6c70-4f37-9541-06c0255b3086`, recorded Gemini intent
+  parsing and mandatory `legal_threat` escalation with an open internal
+  ticket. The retained evidence has no approval, refund or email action
+  for this request.
+
+The operator reported dashboard, history, audit navigation and reload
+checks. These are workflow acceptance results. S1 variability, incomplete
+G47 verification, the full golden benchmark, retrieval quality limitations
+and execution-state-aware messaging remain open. See [the frontend closure
+and receipt chronology](frontend.md#manual-live-browser-acceptance-completed).

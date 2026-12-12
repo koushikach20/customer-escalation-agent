@@ -1,0 +1,102 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  body { @apply m-0 bg-workspace font-sans text-sm text-ink antialiased; }
+  h1 { @apply text-3xl font-semibold tracking-tight; }
+  h2 { @apply text-lg font-semibold tracking-tight; }
+  p { @apply leading-relaxed; }
+  :focus-visible { @apply outline outline-2 outline-offset-2 outline-blue-500; }
+}
+
+@layer components {
+  .shell { @apply min-h-screen lg:grid lg:grid-cols-[248px_minmax(0,1fr)]; }
+  .sidebar { @apply bg-navy px-4 pb-3 pt-4 text-slate-200 lg:sticky lg:top-0 lg:h-screen lg:px-5 lg:pt-7; }
+  .brand { @apply flex items-center gap-3 px-1 text-sm font-semibold leading-tight text-white lg:mb-10; }
+  .brand-icon { @apply grid size-10 shrink-0 place-items-center rounded-lg bg-blue-500/20 text-blue-200; }
+  .navigation { @apply mt-4 grid grid-cols-2 gap-1 p-1 sm:grid-cols-3 lg:mt-0 lg:flex lg:flex-col; }
+  .navigation a { @apply flex items-center gap-2 rounded-lg px-2 py-2 font-medium hover:bg-white/10 lg:gap-3 lg:px-3 lg:py-2.5; }
+  .navigation svg { @apply shrink-0; }
+  .navigation a.active { @apply bg-blue-500/20 text-white; }
+  .workspace { @apply min-w-0; }
+  .topbar { @apply flex min-h-16 flex-wrap items-center justify-between gap-2 border-b border-line bg-white px-4 py-2 sm:px-8; }
+  .workspace-label { @apply font-medium text-muted; }
+  .environment { @apply flex flex-wrap items-center gap-2; }
+  .content { @apply mx-auto max-w-[1280px] space-y-5 px-4 py-7 sm:px-8 sm:py-9; }
+  .page-header { @apply flex flex-wrap items-end justify-between gap-3; }
+  .page-header p { @apply mt-2 text-muted; }
+  .overview-feature { @apply flex flex-wrap items-center justify-between gap-5 rounded-xl border border-blue-200 bg-blue-50 p-5 sm:p-7; }
+  .overview-feature p { @apply mt-2 max-w-xl text-muted; }
+  .shortcuts { @apply grid gap-4 md:grid-cols-3; }
+  .card { @apply rounded-xl border border-line bg-white p-5 shadow-sm; }
+  .shortcut { @apply relative block pr-10 hover:border-blue-400; }
+  .shortcut p { @apply mt-2 text-muted; }
+  .shortcut-icon { @apply mb-3 grid size-9 place-items-center rounded-lg bg-blue-50 text-accent; }
+  .shortcut-arrow { @apply absolute right-4 top-6 text-accent; }
+  .metric { @apply grid gap-2; }
+  .metric strong { @apply text-xl; }
+  .metric small { @apply text-muted; }
+  .badge { @apply inline-flex items-center rounded-full px-2.5 py-1 text-xs font-semibold; }
+  .badge-neutral { @apply bg-slate-100 text-slate-700; }
+  .badge-success { @apply bg-green-100 text-green-900; }
+  .badge-warning { @apply bg-amber-100 text-amber-900; }
+  .badge-danger { @apply bg-red-100 text-red-900; }
+  .button { @apply inline-flex min-h-10 items-center justify-center gap-2 rounded-lg border border-line bg-white px-4 py-2 font-semibold text-ink hover:bg-slate-50 disabled:opacity-50; }
+  .button.primary { @apply border-accent bg-accent text-white hover:bg-blue-800; }
+  .field { @apply grid gap-1.5 font-medium; }
+  .field input, .field select { @apply rounded-lg border border-slate-300 bg-white px-3 py-2; }
+  .state { @apply grid justify-items-center gap-2 px-3 py-9 text-center text-muted; }
+  .state strong { @apply text-ink; }
+  .table-wrap { @apply overflow-x-auto; }
+  table { @apply w-full border-collapse text-left; }
+  th, td { @apply border-b border-line px-4 py-3; }
+  dialog { @apply max-w-[min(92vw,32rem)] rounded-xl border border-line bg-white p-6 shadow-lg; }
+  dialog::backdrop { @apply bg-navy/50; }
+  .dialog-actions { @apply mt-5 flex justify-end gap-2; }
+  .workflow-grid { @apply grid items-start gap-5 lg:grid-cols-2; }
+  .workflow-grid > * { @apply min-w-0; }
+  .workflow-form { @apply grid min-w-0 gap-4; }
+  .workflow-actions { @apply flex flex-wrap items-center gap-2; }
+  .section-jump { @apply gap-x-5; }
+  .card[id] { @apply scroll-mt-4; }
+  .card > h2 + .workflow-form, .card > h2 + .workflow-actions { @apply mt-3; }
+  .card h3 { @apply font-semibold; }
+  .field textarea { @apply w-full rounded-lg border border-slate-300 bg-white px-3 py-2; }
+  .field :disabled { @apply bg-slate-100; }
+  .fit { @apply w-fit; }
+  .facts { @apply grid grid-cols-1 gap-3 sm:grid-cols-2; }
+  .facts dt, .muted { @apply text-muted; }
+  .facts dd { @apply break-words font-medium; }
+  .technical { @apply break-all font-mono text-xs text-muted; }
+  .evidence-list { @apply mt-3 divide-y divide-line; }
+  .evidence-list li { @apply space-y-1 py-3; }
+  .plain-list { @apply list-disc pl-5; }
+  .timeline { @apply mt-4 divide-y divide-line border-l-2 border-line pl-4; }
+  .timeline li { @apply py-3; }
+  .timeline summary span { @apply break-words text-xs text-muted; }
+  summary { @apply cursor-pointer; }
+  pre { @apply mt-2 overflow-x-auto rounded-lg bg-slate-100 p-3 text-xs; }
+  .draft, .notice { @apply mt-3 rounded-lg bg-slate-100 p-3; }
+  .notice { @apply bg-amber-50 text-amber-950; }
+  .message-copy { @apply whitespace-pre-wrap break-words; }
+  .text-link { @apply font-medium text-accent underline underline-offset-2; }
+  .resolution-amount { @apply text-xl font-semibold; }
+  .metric-grid { @apply my-4 grid grid-cols-2 gap-3 xl:grid-cols-4; }
+  .metric-grid .metric { @apply min-w-0 content-start break-words bg-slate-50 p-3 shadow-none sm:p-4; }
+  .section-count { @apply my-3 font-semibold; }
+  .workspace-filters { @apply my-4 flex flex-wrap items-end gap-3; }
+  .workspace-filters .field { @apply max-w-full; }
+  .workspace-filters input, .workspace-filters select { @apply max-w-full; }
+  .audit-manual { @apply flex max-w-full flex-wrap items-end gap-3; }
+  .audit-manual input { @apply w-[22rem] font-mono; }
+  .outcomes { @apply grid max-w-xl gap-2; }
+  .outcome-row { @apply grid grid-cols-[minmax(7rem,1fr)_minmax(3rem,2fr)_auto] items-center gap-2; }
+  .outcome-row meter { @apply h-3 w-full appearance-none; }
+  .outcome-row meter::-webkit-meter-bar { @apply rounded-full border-0 bg-slate-200; background-image: none; }
+  .outcome-row meter::-webkit-meter-optimum-value { @apply rounded-full bg-accent; background-image: none; }
+  .outcome-row meter::-moz-meter-bar { @apply rounded-full bg-accent; }
+  .evidence-list strong, .timeline summary, .page-header p { @apply break-words; }
+  .plain-list li { overflow-wrap: anywhere; }
+  .skip-link { @apply sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-10 focus:rounded-lg focus:bg-white focus:p-3; }
+}
