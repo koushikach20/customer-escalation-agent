@@ -123,9 +123,10 @@ export function AuditTimeline({ trace }: { trace: AuditEvent[] }) {
     {trace.length ? <ol className="timeline">{trace.map(event =>
       <li key={event.event_id}>
         <details>
-          <summary><strong>{eventTitle(event)}</strong> <span>{event.actor} · <Timestamp value={event.ts} /></span></summary>
-          <p className="technical">Event {event.event_id}</p>
-          <pre>{JSON.stringify(record(event.payload) ?? {}, null, 2)}</pre>
+          <summary><strong>{eventTitle(event)}</strong> <span>{event.actor} · <Timestamp value={event.ts} />
+            {string(event.payload.provider) && <> · Provider {string(event.payload.provider)}</>}</span></summary>
+          <p className="technical">Event {event.event_id} · {event.type}</p>
+          <pre tabIndex={0} aria-label="Event payload">{JSON.stringify(record(event.payload) ?? {}, null, 2)}</pre>
         </details>
       </li>,
     )}</ol> : <p className="muted">No audit events returned.</p>}

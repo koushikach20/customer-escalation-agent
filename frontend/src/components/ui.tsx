@@ -55,7 +55,7 @@ export function DataTable<Row>({ caption, columns, rows, rowKey }: {
   rows: Row[]
   rowKey: (row: Row) => string
 }) {
-  return <div className="table-wrap"><table>
+  return <div className="table-wrap" role="region" aria-label={caption} tabIndex={0}><table>
     <caption className="sr-only">{caption}</caption>
     <thead><tr>{columns.map(column => <th key={column.title} scope="col">{column.title}</th>)}</tr></thead>
     <tbody>{rows.map(row => <tr key={rowKey(row)}>

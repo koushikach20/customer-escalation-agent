@@ -1,5 +1,6 @@
 import { Activity, ClipboardList, FlaskConical, LayoutDashboard, PlusSquare, ShieldCheck, Workflow } from 'lucide-react'
-import { Link, NavLink, Outlet } from 'react-router-dom'
+import { useEffect, useRef } from 'react'
+import { Link, NavLink, Outlet, useLocation } from 'react-router-dom'
 import { useHealth } from '../api/queries'
 import { Badge } from './ui'
 
@@ -14,6 +15,16 @@ const navigation = [
 
 export function Shell() {
   const health = useHealth()
+  const { pathname } = useLocation()
+  const previousPath = useRef(pathname)
+  const main = useRef<HTMLElement>(null)
+  useEffect(() => {
+    if (previousPath.current === pathname) return
+    previousPath.current = pathname
+    const scrollRoot = document.scrollingElement ?? document.documentElement
+    scrollRoot.scrollTop = 0
+    main.current?.focus({ preventScroll: true })
+  }, [pathname])
   return <div className="shell">
     <a className="skip-link" href="#main">Skip to content</a>
     <aside className="sidebar">
@@ -39,7 +50,7 @@ export function Shell() {
           </Badge></span>
         </div>
       </header>
-      <main id="main" tabIndex={-1} className="content"><Outlet /></main>
+      <main ref={main} id="main" tabIndex={-1} className="content"><Outlet /></main>
     </div>
   </div>
 }

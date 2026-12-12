@@ -12,6 +12,7 @@ export function App() {
       <Route path="requests" element={<HistoryPage />} />
       <Route path="requests/new" element={<NewRequestPage />} />
       <Route path="requests/:requestId" element={<RequestPage />} />
+      <Route path="requests/id/:requestId" element={<RequestPage />} />
       <Route path="approvals" element={<ApprovalsPage />} />
       <Route path="audit" element={<AuditPage />} />
       <Route path="scenarios" element={<ScenariosPage />} />

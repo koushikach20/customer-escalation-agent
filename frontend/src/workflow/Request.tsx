@@ -1,12 +1,12 @@
 import { useQueryClient } from '@tanstack/react-query'
-import { useState } from 'react'
-import { useParams } from 'react-router-dom'
+import { useEffect, useState } from 'react'
+import { Link, useParams } from 'react-router-dom'
 import type { Resolution } from '../api/contracts'
 import { useRequest, useTrace } from '../api/queries'
 import { Badge, Button, ErrorState, LoadingState, PageHeader, SectionCard } from '../components/ui'
 import { ApprovalReview } from './Approvals'
 import { AuditTimeline, Evidence, ExecutionPanel, ProposedActions, Verification } from './Evidence'
-import { errorText, label, money, validId, type Submission } from './workspace'
+import { errorText, label, money, rememberRequest, validId, type Submission } from './workspace'
 
 const decisions: Record<Resolution['decision'], string> = {
   eligible: 'Eligible', not_eligible: 'Ineligible', needs_info: 'Needs information', escalate: 'Escalate',
@@ -50,6 +50,9 @@ function RequestWorkspace({ id }: { id: string }) {
   const submission = cache.getQueryData<Submission>(['submission', id])
   const events = trace.data?.filter(event => event.request_id === id) ?? []
   const current = request.data?.request_id === id ? request.data : undefined
+  useEffect(() => {
+    if (request.isSuccess && current) rememberRequest(id)
+  }, [current, id, request.isSuccess])
   const lastResponse = [...events].reverse().find(event => event.type === 'response_returned')?.payload
   const auditStatus = lastResponse?.status ?? (lastResponse?.decision === 'escalate' ? 'escalated' : undefined)
   const diverged = Boolean(current && auditStatus && auditStatus !== current.status)
@@ -88,6 +91,7 @@ function RequestWorkspace({ id }: { id: string }) {
         {current.approval && <a className="text-link" href="#human-approval">Human approval</a>}
         <a className="text-link" href="#execution-evidence">Execution evidence</a>
         {trace.isSuccess && <a className="text-link" href="#audit-timeline">Audit timeline</a>}
+        <Link className="text-link" to={`/audit?request=${id}`}>Open audit explorer</Link>
       </nav>
       {current.error && <ErrorState message={current.error} />}
       {events.some(event => event.type === 'escalated' && event.payload.node === 'hard_rule_check'

@@ -82,5 +82,21 @@
   .message-copy { @apply whitespace-pre-wrap break-words; }
   .text-link { @apply font-medium text-accent underline underline-offset-2; }
   .resolution-amount { @apply text-xl font-semibold; }
+  .metric-grid { @apply my-4 grid grid-cols-2 gap-3 xl:grid-cols-4; }
+  .metric-grid .metric { @apply min-w-0 content-start break-words bg-slate-50 p-3 shadow-none sm:p-4; }
+  .section-count { @apply my-3 font-semibold; }
+  .workspace-filters { @apply my-4 flex flex-wrap items-end gap-3; }
+  .workspace-filters .field { @apply max-w-full; }
+  .workspace-filters input, .workspace-filters select { @apply max-w-full; }
+  .audit-manual { @apply flex max-w-full flex-wrap items-end gap-3; }
+  .audit-manual input { @apply w-[22rem] font-mono; }
+  .outcomes { @apply grid max-w-xl gap-2; }
+  .outcome-row { @apply grid grid-cols-[minmax(7rem,1fr)_minmax(3rem,2fr)_auto] items-center gap-2; }
+  .outcome-row meter { @apply h-3 w-full appearance-none; }
+  .outcome-row meter::-webkit-meter-bar { @apply rounded-full border-0 bg-slate-200; background-image: none; }
+  .outcome-row meter::-webkit-meter-optimum-value { @apply rounded-full bg-accent; background-image: none; }
+  .outcome-row meter::-moz-meter-bar { @apply rounded-full bg-accent; }
+  .evidence-list strong, .timeline summary, .page-header p { @apply break-words; }
+  .plain-list li { overflow-wrap: anywhere; }
   .skip-link { @apply sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-10 focus:rounded-lg focus:bg-white focus:p-3; }
 }

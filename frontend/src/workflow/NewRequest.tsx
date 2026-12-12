@@ -3,7 +3,7 @@ import { useRef, useState, type FormEvent } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { ApiError, api } from '../api/client'
 import { Button, ErrorState, Field, LoadingState, PageHeader, SectionCard } from '../components/ui'
-import { errorText, rememberRequest, scenarios, uncertain, validId, type Submission } from './workspace'
+import { errorText, rememberRequest, requestLink, scenarios, uncertain, validId, type Submission } from './workspace'
 
 export function NewRequestPage() {
   const [params] = useSearchParams()
@@ -109,7 +109,7 @@ export function RequestLookup() {
   return <SectionCard title="Find an existing request">
     <form className="workflow-form" onSubmit={event => {
       event.preventDefault()
-      if (validId.test(id.trim())) navigate(`/requests/${id.trim()}`)
+      if (validId.test(id.trim())) navigate(requestLink(id.trim()))
     }}>
       <Field id="request-lookup" label="Request ID" value={id} onChange={event => setId(event.target.value)} />
       <div><Button type="submit" disabled={!validId.test(id.trim())}>Open request</Button></div>
@@ -119,10 +119,15 @@ export function RequestLookup() {
 
 export function ScenariosPage() {
   return <>
-    <PageHeader title="Demo scenarios" description="Open a synthetic case in the request form." />
+    <PageHeader title="Demo scenarios" description="Choose a synthetic input. Golden expectations describe the test cases. Actual results appear after submission." />
     <div className="workflow-grid">{scenarios.map(item => <SectionCard key={item.id} title={`${item.id} ${item.title}`}>
-      <p>{item.text}</p>
-      <Link className="button" to={`/requests/new?scenario=${item.id}`}>Use {item.id} input</Link>
+      <div className="workflow-form">
+        <p className="muted">{item.capability} · Customer {item.customer}</p>
+        <p className="draft">{item.text}</p>
+        <div><h3>Golden expectation</h3><p>{item.expected}</p></div>
+        {'limitation' in item && <p className="notice">{item.limitation}</p>}
+        <div><Link className="button" to={`/requests/new?scenario=${item.id}`}>Use {item.id} input</Link></div>
+      </div>
     </SectionCard>)}</div>
   </>
 }

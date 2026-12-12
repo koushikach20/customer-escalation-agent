@@ -7,9 +7,10 @@ import { App } from './App'
 afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
 function renderWorkspace(path = '/', online = true) {
-  const fetch = vi.fn().mockResolvedValue(new Response(online ? '{"status":"ok"}' : '{}', {
+  localStorage.clear()
+  const fetch = vi.fn((url: string) => Promise.resolve(new Response(!online ? '{}' : url.includes('/approvals') ? '[]' : '{"status":"ok"}', {
     status: online ? 200 : 503,
-  }))
+  })))
   vi.stubGlobal('fetch', fetch)
   render(<QueryClientProvider client={new QueryClient()}>
     <MemoryRouter initialEntries={[path]} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
@@ -19,11 +20,11 @@ function renderWorkspace(path = '/', online = true) {
   return fetch
 }
 
-it('shows live health and labels unavailable metrics', async () => {
+it('shows live health and an empty workspace', async () => {
   renderWorkspace()
   await screen.findByText('API connected')
   screen.getByText('Synthetic demo')
-  screen.getByText('Activity summary unavailable')
+  screen.getByText('No workspace requests yet')
   fireEvent.click(screen.getByRole('link', { name: 'New request' }))
   screen.getByRole('heading', { name: 'New request' })
   expect(screen.getByRole('link', { name: 'New request' }).getAttribute('aria-current')).toBe('page')

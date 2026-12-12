@@ -6,7 +6,7 @@ import type { ApprovalDecision, ApprovalRequest, ApprovalStatus, DemoRole, Resol
 import { useApprovals } from '../api/queries'
 import { Badge, Button, ConfirmationDialog, DataTable, EmptyState, ErrorState, Field, LoadingState, PageHeader, SectionCard } from '../components/ui'
 import { emailTool, refundTool, string } from './audit'
-import { errorText, label, money, Timestamp, uncertain, validId } from './workspace'
+import { errorText, label, money, requestLink, Timestamp, uncertain, validId } from './workspace'
 
 const filters: ApprovalStatus[] = ['pending', 'approved', 'rejected', 'edited', 'expired']
 
@@ -33,7 +33,7 @@ export function ApprovalsPage() {
               { title: 'Required role', render: row => label(row.required_role) },
               { title: 'Status', render: row => <Badge tone={row.status === 'pending' ? 'warning' : 'neutral'}>{row.status}</Badge> },
               { title: 'Expiry', render: row => <Timestamp value={row.expires_at} /> },
-              { title: 'Review', render: row => <Link className="text-link" to={`/requests/${encodeURIComponent(row.request_id)}`}
+              { title: 'Review', render: row => <Link className="text-link" to={requestLink(row.request_id)}
                 aria-label={`Review ${row.approval_id}`}>Review</Link> },
             ]} />
           : <EmptyState title={`No ${status} approvals`}>The API returned an empty queue for this status.</EmptyState>}
