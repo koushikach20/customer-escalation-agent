@@ -9,6 +9,7 @@ from langgraph.types import Command, StateSnapshot
 from agent.approval import DecisionError, prepare_decision
 from agent.nodes import GraphDeps
 from agent.state import AgentState
+from domain.refunds.messaging import refund_preview
 from core.audit import AuditStore
 from core.contracts import ApprovalDecision, ApprovalStatus, AuditEvent, AuditEventType
 from domain.refunds.contracts import ResolveRequest, ResolveResponse
@@ -99,7 +100,7 @@ def response(state: AgentState) -> ResolveResponse:
             for event in state.get("audit_events", [])
         ):
             resolution = resolution.model_copy(update={
-                "customer_message_draft": "A refund is proposed. Confirmation follows approval and successful issuance.",
+                "customer_message_draft": refund_preview(resolution.amount, resolution.currency),
             })
     return ResolveResponse(
         request_id=state["request"].request_id, status=state["status"],

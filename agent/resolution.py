@@ -22,6 +22,7 @@ from domain.refunds.contracts import (
     RequestType, Resolution, Shipment, ShipmentStatus,
 )
 from domain.refunds.damage_evidence import DamagePhotoStatus, recorded_damage_photo
+from domain.refunds.messaging import refund_email, refund_preview
 from domain.refunds.search_context import applicable_clause, duplicate_amounts, transition_clause
 from domain.refunds.risk_policy import required_approver
 
@@ -192,9 +193,26 @@ def generate_draft(state: AgentState, llm: LLMClient, now: datetime) -> Resoluti
                     f"{_DRAFT_PROMPT}\nRepair the previous response. Validation errors: {feedback}",
                     user, DraftResolution,
                 )
-        return Resolution.model_validate(result.parsed.model_dump())
+        resolution = Resolution.model_validate(result.parsed.model_dump())
+        return _prepare_messages(resolution, state["parsed_intent"].reason_code)
     finally:
         _draft_state.reset(token)
+
+
+def _prepare_messages(resolution: Resolution, reason: ReasonCode) -> Resolution:
+    if not any(a.tool == "issue_refund" for a in resolution.proposed_actions):
+        return resolution
+    actions = []
+    for action in resolution.proposed_actions:
+        if action.tool == "send_customer_email":
+            action = bind_action(resolution.request_id, ProposedAction(
+                tool=action.tool, args={**action.args, **refund_email(reason)},
+            ))
+        actions.append(action)
+    return resolution.model_copy(update={
+        "customer_message_draft": refund_preview(resolution.amount, resolution.currency),
+        "proposed_actions": actions,
+    })
 
 
 def supports_item_refund(state: AgentState, resolution: Resolution) -> bool:

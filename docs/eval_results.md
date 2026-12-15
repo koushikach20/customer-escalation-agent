@@ -668,3 +668,10 @@ checks. These are workflow acceptance results. S1 variability, incomplete
 G47 verification, the full golden benchmark, retrieval quality limitations
 and execution-state-aware messaging remain open. See [the frontend closure
 and receipt chronology](frontend.md#manual-live-browser-acceptance-completed).
+
+## P11.1 offline checkpoint
+
+Refund proposals now use separate application-rendered preview and dependent
+email text before grounding. [The final evaluation guide](final_evaluation.md)
+records regression scope, the case inventory, quota limits, diagnostic commands,
+official batches and aggregation criteria. Live acceptance remains pending.

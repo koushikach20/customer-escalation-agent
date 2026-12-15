@@ -219,7 +219,9 @@ def test_duplicate_charge_preserves_verified_amount_and_dependent_email() -> Non
     )
     assert state["status"] == ResolveStatus.PENDING_APPROVAL
     assert state["resolution"].amount == 1799 and state["approval"].required_role == "support_agent"
-    assert state["resolution"].proposed_actions[1].args["body"] == body
+    message = state["resolution"].proposed_actions[1].args["body"]
+    assert "duplicate charge" in message and "approval" not in message
+    assert "1,799" in state["resolution"].customer_message_draft
     assert "status-neutral wording" in llm.calls[1][0]
     judged = json.loads(llm.calls[2][1])
     assert "damage_evidence" not in judged
@@ -245,11 +247,35 @@ def test_judge_checks_customer_copy_against_pre_execution_context() -> None:
         "stage": "pre_execution_review", "refund_execution_confirmed": False,
         "email_dispatch_condition": "confirmed_successful_refund",
     }
-    assert payload["resolution"]["customer_message_draft"] == draft["customer_message_draft"]
-    assert payload["resolution"]["proposed_actions"][1]["args"]["subject"] == email["subject"]
-    assert payload["resolution"]["proposed_actions"][1]["args"]["body"] == email["body"]
+    assert "requires approval" in payload["resolution"]["customer_message_draft"]
+    rendered = payload["resolution"]["proposed_actions"][1]["args"]
+    assert rendered["subject"] != email["subject"] and rendered["body"] != email["body"]
+    assert rendered["body"] == state["resolution"].proposed_actions[1].args["body"]
     assert "customer_message_draft, and the proposed email subject and body" in judge_prompt
     assert json.loads(llm.calls[3][1])["previous_verification_feedback"] == rejected.unsupported_claims
+
+
+def test_judge_still_receives_unsupported_human_copy() -> None:
+    """Exercise verification directly so rendering cannot conceal unsupported edits."""
+    def paid(order_id: str) -> dict[str, Any]:
+        return {"payments": [{
+            "payment_id": "paid", "order_id": order_id, "amount": 2499,
+            "status": "succeeded", "method": "card", "paid_at": NOW,
+        }]}
+
+    state = _run(_graph(FakeLLM([INTENT, DRAFT, PASS]), payment_read=paid))
+    resolution = state["resolution"]
+    resolution.customer_message_draft = "You have already received your refund."
+    email = resolution.proposed_actions[1].args
+    email.update(subject="Refund sent", body="The credit will arrive in five business days.")
+    judge = FakeLLM([FAIL])
+    report, _, _ = check_grounding(state, judge, NOW, human_edit=True)
+    reviewed = json.loads(judge.calls[0][1])
+    assert not report.passed and reviewed["human_edited"]
+    draft = reviewed["resolution"]
+    assert draft["customer_message_draft"] == resolution.customer_message_draft
+    assert draft["proposed_actions"][1]["args"]["subject"] == email["subject"]
+    assert draft["proposed_actions"][1]["args"]["body"] == email["body"]
 
 
 def test_pending_preview_is_conservative_even_if_approval_is_recorded() -> None:
@@ -263,7 +289,7 @@ def test_pending_preview_is_conservative_even_if_approval_is_recorded() -> None:
     approved = response(state)
     assert approved.resolution.customer_message_draft == preview.resolution.customer_message_draft
     assert approved.resolution.proposed_actions == state["resolution"].proposed_actions
-    assert state["resolution"].customer_message_draft == draft["customer_message_draft"]
+    assert state["resolution"].customer_message_draft == preview.resolution.customer_message_draft
     assert not any(event.type == AuditEventType.ACTION_EXECUTED for event in state["audit_events"])
 
 

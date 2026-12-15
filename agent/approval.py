@@ -14,6 +14,7 @@ from agent.state import AgentState
 from core.contracts import ApprovalDecision, ApprovalRequest, ApprovalStatus, AuditEventType, VerifierReport
 from core.llm.errors import LLMInvalidOutput, LLMUnavailable
 from domain.refunds.contracts import EscalationReason, GetRefundHistoryOut, ProposedAction, Resolution, ResolveStatus
+from domain.refunds.messaging import refund_preview
 from domain.refunds.risk_policy import APPROVAL_TTL_HOURS, ApproverRole, required_approver
 
 HUMAN_ROLES = {ApproverRole.SUPPORT_AGENT: 1, ApproverRole.MANAGER: 2}
@@ -79,9 +80,9 @@ def _edit(resolution: Resolution, fields: dict[str, Any]) -> Resolution:
     if fields.keys() - {"amount", "customer_message"}:
         raise DecisionError(422, "Only amount and customer_message may be edited")
     data = resolution.model_dump(mode="json")
-    for field, tool, argument, target in (
-        ("amount", "issue_refund", "amount", "amount"),
-        ("customer_message", "send_customer_email", "body", "customer_message_draft"),
+    for field, tool, argument in (
+        ("amount", "issue_refund", "amount"),
+        ("customer_message", "send_customer_email", "body"),
     ):
         if field not in fields:
             continue
@@ -98,7 +99,11 @@ def _edit(resolution: Resolution, fields: dict[str, Any]) -> Resolution:
         if action is None:
             raise DecisionError(422, f"No proposed action supports editing {field}")
         action["args"][argument] = value
-        data[target] = value
+        if field == "amount":
+            data["amount"] = value
+            data["customer_message_draft"] = refund_preview(value, resolution.currency)
+        elif not any(a.tool == "issue_refund" for a in resolution.proposed_actions):
+            data["customer_message_draft"] = value
     try:
         data["proposed_actions"] = [
             bind_action(resolution.request_id, ProposedAction.model_validate(action))
