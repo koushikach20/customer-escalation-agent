@@ -1,5 +1,21 @@
 # Project 12 – Customer Escalation & Refund Resolver
 
+## Docker Compose evaluator startup
+
+On Windows with Docker Desktop running Linux containers, copy `.env.example` to `.env.compose` if it does not exist, then set a
+local `MOCK_BACKEND_API_KEY` plus the enabled providers' model names and credentials. Then run:
+
+```powershell
+docker compose --env-file .env.compose up --build -d --wait --wait-timeout 900
+```
+
+Open http://127.0.0.1:8080. The first startup downloads the embedding model and builds the Linux policy index.
+P10 local container acceptance passed on December 15, 2026. It verified image builds, service
+health, SPA route responses, API proxy behavior, and SQLite persistence after recreation. Full
+live workflow execution inside Docker and remote GitHub Actions execution remain unverified.
+See the [acceptance record and deployment commands](docs/deployment.md#p10-local-container-acceptance).
+
+
 ## Data and golden set (items 6 and 7)
 
 ```bash
