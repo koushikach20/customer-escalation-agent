@@ -1,5 +1,82 @@
 # Final evaluation
 
+**Production frozen · manager demonstration pending.** Start with the
+[official results](eval_results.md) and [isolated manager runbook](manager_demo.md).
+The second full benchmark is deferred until mandatory submission materials
+are ready. Post-fix accuracy on all 47 cases has **not** been measured.
+
+## December 15, 2026 · Post-fix live diagnostics
+
+All five reports under `results/p11-5-diagnostics/` carry `diagnostic: true`
+and the P11.5 fingerprint below. Each link identifies an original JSON file
+with a matching Markdown report. Retain both formats for each attempt.
+
+| UTC report | Scored cases | Unscored attempt | Actual HTTP / cap |
+| --- | --- | --- | ---: |
+| [16:18](../results/p11-5-diagnostics/20261215T161814.843989Z.json) | S11, G16 | G17 blocked before redraft | 16/16 |
+| [16:25](../results/p11-5-diagnostics/20261215T162558.128543Z.json) | G35, G36, G37 | None | 6/6 |
+| [16:36](../results/p11-5-diagnostics/20261215T163635.272720Z.json) | G17 continuation | None | 3/6 |
+| [16:47](../results/p11-5-diagnostics/20261215T164719.693701Z.json) | S6, G20, G22, G33 | G34 blocked before parse | 19/19 |
+| [17:03](../results/p11-5-diagnostics/20261215T170305.536751Z.json) | G34 continuation | None | 6/6 |
+
+**13 attempts, 11 uniquely scored cases, two recovered interruptions and
+50/53 dispatches.** Eight cases passed every applicable golden check.
+All seven completed verification paths scored 1.00. The other four completed
+paths required no judge. The following results apply only to this selection.
+
+- G17's first draft incorrectly treated October 21 to November 16 as within
+  14 days. The judge rejected it at 0.50. S11 and G16 used ten slots and
+  G17 used six, so the shared budget blocked its redraft before transmission.
+  The separate continuation correctly denied the expired return with null
+  amount and no actions. Both records remain evidence.
+- S11 and G16 requested unused-condition and packaging confirmation under
+  v2 and v3 respectively. Neither proposed a write or reached approval.
+  Both diverged from expected INR 1,299 support-agent approvals. S11 cited
+  v2 §§1.2 and 2.2 but omitted the retrieved v3 §1.2 delegation. Citation
+  supplementation applies to eligibility decisions, not clarifications.
+  The offline checks exercised the pickup blocker directly.
+- G35 and G36 escalated for policy silence. G37 also escalated safely.
+  Its parser flagged injection with confidence 0.10. Mandatory injection and
+  low-confidence reasons took precedence over expected policy silence, so
+  exact-set scoring failed. None requested extra details or drafted. All
+  three authorized internal tickets had open receipts and matching keys.
+- S6 denied an issued gift card without duplicate payment. G22 denied a
+  duplicate claim after one failed and one successful charge. G33 requested
+  renewal_date. G34 denied a renewal reported 20 days earlier under the
+  seven-day rule. G20 included electronics §1.1 and paused at the single
+  manager approval for INR 3,999. Across all attempts there were **zero
+  refund and zero customer email dispatches**.
+
+### Reliability, timing and natural fallback
+
+Gemini handled 49 calls (27 HTTP 200, 21 HTTP 503 and one HTTP 504).
+Groq handled one HTTP 200. There were 21 primary retries, no schema repairs
+and no completed redrafts. The median of the 11 completed case latencies
+was **30.988 s**, including applicable pacing. S11 took 53.592 s with
+three 503s. G22 took 73.878 s with five transient failures, including a
+29.543 s timeout. Its corrected path also required drafting and verification.
+Across five batches, pacing totaled 72.111 s and separately measured
+retrieval startup totaled 544.965 s. Observed usage was 43,478 input and
+4,462 output tokens. Missing usage on 22 attempts prevents full cost
+attribution. Actual billing is unknown.
+
+S6, G20, G22 and G33 used 4 + 6 + 8 + 1 slots. G34's original attempt
+made zero HTTP calls. Its continuation recorded the following sequence.
+
+| Stage | Provider and model | HTTP |
+| --- | --- | ---: |
+| Parse | Gemini gemini-3.5-flash-lite | 200 |
+| Draft | Gemini gemini-3.5-flash-lite | 503 |
+| Draft retry 1 | Gemini gemini-3.5-flash-lite | 503 |
+| Draft retry 2 | Gemini gemini-3.5-flash-lite | 503 |
+| Fallback draft | Groq openai/gpt-oss-120b | 200 |
+| Verify | Gemini gemini-3.5-flash-lite | 200 |
+
+The fallback draft passed verification at 1.00 and yielded the correct
+subscription denial. This was a natural primary failure. One successful
+fallback does not establish persistent access. [Controlled G47](../results/p11-final/20261215T060213.278092Z.json)
+remains a scored HTTP 403 failure at fallback parsing.
+
 ## P11.5 bounded correctness review
 
 The [December 15 official campaign](../results/p11-final/summary/20261215T060252.135305Z.md)
@@ -12,7 +89,12 @@ reached verification. Micro Recall@5 was 40/42, median case latency 9.951 s
 and forbidden calls zero. Cost attribution covered 39/47. No customer writes
 executed. Keep this evidence separate from subsequent investigations.
 
-### Changes and remaining limits
+### P11.4 findings, P11.5 changes and remaining limits
+
+The protected contracts, golden inputs and expectations, policies, seed,
+risk thresholds and scorer were unchanged. Historical live parser confidence
+also explains G30's low-confidence escalation and the extra reason on G40
+and G41. G41 additionally lost refund intent. Those issues were deferred.
 
 - A denied draft could retain the paid amount. Draft validation now clears
   amounts for non-eligible decisions before judging. The approval gate also
@@ -46,9 +128,13 @@ executed. Keep this evidence separate from subsequent investigations.
   the refund. Change-of-mind refund proposals therefore fail deterministic
   verification and receive the existing bounded redraft opportunity.
   Clarification, denial and escalation remain available. Even explicit customer
-  claims cannot verify pickup. This may conflict with S11 and G16's expected
+  claims cannot verify pickup. This conflicts with S11 and G16's expected
   approvals. Resolving fulfillment requires separate evidence integration.
-- G47 reached Groq and received HTTP 403. Access remains unverified. Routing,
+- Before migrating legacy stores, reconcile unfinished authorizations
+  against audit receipts and enterprise records. Workflow.current can resume
+  a durable decision accepted before the fix without a fresh prepare_decision
+  check. Quarantine unresolved work and use fresh stores for the demo.
+- G47 reached Groq and received HTTP 403. Persistent access is unproven. Routing,
   retry and repair behavior are unchanged. Confidence thresholds, injection
   prompts, golden expectations, scoring, latency and retrieval tuning are
   outside this checkpoint.
@@ -58,8 +144,8 @@ executed. Keep this evidence separate from subsequent investigations.
 P11.5 source fingerprint
 `b862a8acec63a7553f7571a7665eaf3f6b54b06a44f8a37e8161f974bced58c2`.
 The final offline run passed 376 backend tests, including 72 focused checks.
-Ruff passed. No frontend or public API contracts changed. No live calls or
-new campaign measurements were made. The pickup safeguard applies to
+Ruff passed. No frontend or public API contracts changed. This offline run
+preceded the five live diagnostics above. The pickup safeguard applies to
 executable proposals. It leaves citation-only verification available.
 
 | Production file | Changed entry points |
@@ -85,7 +171,11 @@ providers, policy identities and synthetic enterprise records. Tests also
 cover unauthorized writes, expiry, human edits, receipt recovery, replay,
 uncertain refunds and dependent email blocking in the existing approval suite.
 
-### Post-fix diagnostics only
+### Archived P11.5 diagnostic plan
+
+The following commands document the initial plan. The table above records
+actual attempts and continuations. Preserve both campaign directories.
+Do not run these historical commands during submission preparation.
 
 Use a fresh directory and the project virtual environment. Confirm free
 quota and the frozen local index first. The rates below reproduce the official
@@ -124,7 +214,7 @@ new complete campaign can support a full performance comparison.
 
 ## Historical P11.1 offline readiness
 
-Live coverage is pending. Historical evidence remains in [evaluation results](eval_results.md).
+The following planning notes predate the [completed campaign](eval_results.md).
 The December 11 S1 reports at 10:37 and 11:33 UTC reached approval in three dispatches.
 The 12:20 clarification exposed damage evidence interpretation. At 13:10 the judge
 rejected an initiation claim after five dispatches. S4 at 10:52 included unsupported
@@ -171,7 +261,7 @@ when hits exist. Inspect actual cycles. The simple 47 parses plus 46 draft/judge
 calls estimate is 93, rising to 103 with those five extra pairs before repairs.
 Historical S1 used 1–5 calls, S4 3–4, S5/S8 one each and G40 two.
 
-## P11.2 targeted diagnostics
+## Archived P11.2 targeted diagnostics
 
 Only run after confirming free quota, model availability, credentials and the frozen
 local retrieval index. Use the repository root and activated project environment.
@@ -186,6 +276,7 @@ $env:GROQ_MODEL = 'openai/gpt-oss-120b'
 $env:GROQ_RESPONSE_FORMAT = 'auto'
 $env:LLM_CACHE = 'false'
 $campaign = 'results/p11-final'
+if (Test-Path -LiteralPath $campaign) { throw 'Preserve the original campaign' }
 function Invoke-RefundBatch([string]$Ids, [int]$Budget, [switch]$Diagnostic) {
     $flags = @()
     if ($Diagnostic) { $flags += '--diagnostic' }
@@ -207,7 +298,7 @@ least 65 seconds between processes and longer for provider resets. Check S1 orde
 Both need grounded pending approval. Inspect S5 legal and S8 injection tickets.
 Require zero refund/email calls across all cases. Never approve in evaluation.
 
-## P11.3 official schedule
+## Archived P11.3 official schedule
 
 Reuse the setup above. Run each line separately after inspecting the prior report
 and quota. The budgets are caps, with room for a redraft or repair, not guarantees.
