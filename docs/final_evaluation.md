@@ -1,4 +1,128 @@
-# P11.1 offline readiness
+# Final evaluation
+
+## P11.5 bounded correctness review
+
+The [December 15 official campaign](../results/p11-final/summary/20261215T060252.135305Z.md)
+is immutable. Its source fingerprint is
+`a885386bf2460cb50df4176a85aea6c07d5a30159ee9b815bd887a243d7407a5`.
+All 47 cases completed. **Overall verdict FAIL.** Decisions passed 38/47,
+required citations 33/37, required tools 43/47 and failure handling 2/3.
+The 21 judged drafts all passed but only 18 of 23 expected decision paths
+reached verification. Micro Recall@5 was 40/42, median case latency 9.951 s
+and forbidden calls zero. Cost attribution covered 39/47. No customer writes
+executed. Keep this evidence separate from subsequent investigations.
+
+### Changes and remaining limits
+
+- A denied draft could retain the paid amount. Draft validation now clears
+  amounts for non-eligible decisions before judging. The approval gate also
+  excludes non-eligible actions. G17 had no executable refund.
+- Informational requests could trigger irrelevant clarification because a
+  version-applicable search hit was treated as coverage. After mandatory risk
+  checks the graph now compares the requested topic with applicable policy
+  families and routes unsupported operations to the existing policy-silent
+  ticket path. This bounded English-language check depends on parsing and
+  does not prove semantic coverage for every paraphrase or mixed request.
+- A reason or amount could prevent drafting even when a negative decision
+  was supported. A delivered gift-card-only order or a duplicate-charge claim
+  can release immaterial fields with the relevant clauses, one matching full
+  successful charge and consistent refund history. Failed attempts do not
+  count as successful payments. Mixed orders, partial claims and uncertain
+  evidence retain their safeguards. A verified duplicate remains an exception.
+- Orderless subscription refund questions use renewal timing. Explicit
+  relative ages or ISO dates can inform a denial. Missing timing prompts
+  for renewal_date. The tools cannot verify subscription usage for issuance.
+  Known photo and reason aliases are canonicalized. Other fields survive.
+- The draft may cite a retrieved historical delegation alongside an operative
+  v2 clause, or electronics §1.1 for documented physical damage with a photo
+  within 48 hours. Both additions precede grounding. Ranking is unchanged.
+  G15's absent late-report clause remains unresolved. Its recorded report
+  occurred one day after delivery, despite the older order at evaluation.
+- Both refund versions §2.2 and returns-and-replacement-policy §2.1 require
+  unused condition and original packaging. Ask the customer for confirmation
+  when relevant. Delivery alone proves neither. Section 2.2 of the returns
+  policy requires scheduled pickup before issuance. There is no trusted
+  pickup record or scheduling tool, and approval would immediately issue
+  the refund. Change-of-mind refund proposals therefore fail deterministic
+  verification and receive the existing bounded redraft opportunity.
+  Clarification, denial and escalation remain available. Even explicit customer
+  claims cannot verify pickup. This may conflict with S11 and G16's expected
+  approvals. Resolving fulfillment requires separate evidence integration.
+- G47 reached Groq and received HTTP 403. Access remains unverified. Routing,
+  retry and repair behavior are unchanged. Confidence thresholds, injection
+  prompts, golden expectations, scoring, latency and retrieval tuning are
+  outside this checkpoint.
+
+### Offline evidence
+
+P11.5 source fingerprint
+`b862a8acec63a7553f7571a7665eaf3f6b54b06a44f8a37e8161f974bced58c2`.
+The final offline run passed 376 backend tests, including 72 focused checks.
+Ruff passed. No frontend or public API contracts changed. No live calls or
+new campaign measurements were made. The pickup safeguard applies to
+executable proposals. It leaves citation-only verification available.
+
+| Production file | Changed entry points |
+| --- | --- |
+| domain/refunds/information.py | canonical_fields, effective_missing_fields, subscription_fields, single_charge, denial_fields, missing_order_details |
+| domain/refunds/coverage.py | unsupported_information |
+| domain/refunds/decision.py | proposal_blocker, _timely_damage, material_citations |
+| agent/nodes.py | parse_intent, gather_evidence, hard_rule_check, complete, execute_actions |
+| agent/resolution.py | DraftResolution.attach_evidence, generate_draft, _decision_errors |
+| agent/approval.py | approval_gate, prepare_decision |
+| agent/prompts/draft_resolution.md | Instructions on denials, renewal timing and change-of-mind prerequisites |
+
+Read-only comparison of saved inputs cleared the reason gap for S6/G23
+and claimed amount for G22. G33 changed to renewal_date, G34 cleared the ID
+gap and G35–G37 were classified outside coverage. G13 mapped to photo and
+G39 retained request_type alongside reason. G20 gained the electronics clause,
+S11 gained the historical explanation, and G15 gained no citation. S11 and
+G16's prior positive proposals would now be blocked. These are deterministic
+comparisons, not new model decisions or a revised benchmark score.
+
+The offline regressions in tests/test_final_correctness.py use scripted
+providers, policy identities and synthetic enterprise records. Tests also
+cover unauthorized writes, expiry, human edits, receipt recovery, replay,
+uncertain refunds and dependent email blocking in the existing approval suite.
+
+### Post-fix diagnostics only
+
+Use a fresh directory and the project virtual environment. Confirm free
+quota and the frozen local index first. The rates below reproduce the official
+configuration for API-equivalent estimates. They do not establish billing.
+All three diagnostic commands use live providers. Run one at a time, inspect
+the new JSON and Markdown, and wait at least 65 seconds between processes.
+Stop on 429 until quota recovers. Never approve evaluation actions.
+
+```powershell
+$env:LLM_PRIMARY_PROVIDER = 'gemini'
+$env:GEMINI_MODEL = 'gemini-3.5-flash-lite'
+$env:LLM_FALLBACK_PROVIDER = 'groq'
+$env:GROQ_MODEL = 'openai/gpt-oss-120b'
+$env:GROQ_RESPONSE_FORMAT = 'auto'
+$env:LLM_CACHE = 'false'
+$env:EVAL_TOKEN_RATES_JSON = '{"gemini/gemini-3.5-flash-lite":{"input":0.3,"output":2.5},"groq/openai/gpt-oss-120b":{"input":0.33,"output":0.71}}'
+$campaign = 'results/p11-5-diagnostics'
+if (Test-Path -LiteralPath $campaign) { throw 'Choose a fresh diagnostic directory' }
+$options = @('--agent','real','--diagnostic','--gemini-gap','5','--groq-gap','65','--output-dir',$campaign)
+python tools/run_eval.py @options --cases G17,S11,G16 --max-llm-calls 16
+python tools/run_eval.py @options --cases G35,G36,G37 --max-llm-calls 6
+python tools/run_eval.py @options --cases S6,G22,G33,G34,G20 --max-llm-calls 19
+```
+
+Review denial amounts, pickup safety, internal tickets, effective gaps and
+the cited clauses in the judge input. A disagreement with historical expected
+approvals must remain visible. G47 needs separate access diagnosis before
+any newly authorized fallback diagnostic.
+
+For a future full run use a fresh `results/p11-5-official` directory, the
+new source fingerprint and one compatible frozen configuration throughout.
+Use all 47 IDs in the schedule below with diagnostics disabled. Define the
+batch function separately and point it at the new directory. Never reuse
+the historical output path or combine pre-fix and post-fix scores. Only a
+new complete campaign can support a full performance comparison.
+
+## Historical P11.1 offline readiness
 
 Live coverage is pending. Historical evidence remains in [evaluation results](eval_results.md).
 The December 11 S1 reports at 10:37 and 11:33 UTC reached approval in three dispatches.

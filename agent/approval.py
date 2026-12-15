@@ -13,7 +13,8 @@ from agent.resolution import _facts, _order, bind_action, check_grounding, suppo
 from agent.state import AgentState
 from core.contracts import ApprovalDecision, ApprovalRequest, ApprovalStatus, AuditEventType, VerifierReport
 from core.llm.errors import LLMInvalidOutput, LLMUnavailable
-from domain.refunds.contracts import EscalationReason, GetRefundHistoryOut, ProposedAction, Resolution, ResolveStatus
+from domain.refunds.contracts import Decision, EscalationReason, GetRefundHistoryOut, ProposedAction, Resolution, ResolveStatus
+from domain.refunds.decision import proposal_blocker
 from domain.refunds.messaging import refund_preview
 from domain.refunds.risk_policy import APPROVAL_TTL_HOURS, ApproverRole, required_approver
 
@@ -46,6 +47,11 @@ def approval_id(request_id: str) -> str:
 def approval_gate(state: AgentState, deps: GraphDeps) -> AgentState:
     """Record the verified proposal before the graph interrupts."""
     resolution = state["resolution"]
+    if resolution.decision != Decision.ELIGIBLE:
+        if resolution.proposed_actions:
+            raise PermissionError("Non-eligible decisions cannot authorize actions")
+        resolution = resolution.model_copy(update={"amount": None})
+        state["resolution"] = resolution
     role = role_for(resolution) if state["verifier"].passed else None
     state["status"] = ResolveStatus.COMPLETED
     if role is not None:
@@ -150,6 +156,11 @@ async def prepare_decision(
         raise DecisionError(410, "Approval expired")
     _require_role(role, approval.required_role)
     original = state["resolution"]
+    if decision.decision != "reject" and (
+        original.decision != Decision.ELIGIBLE
+        or proposal_blocker(state["parsed_intent"].reason_code, _order(_facts(state)))
+    ):
+        raise DecisionError(422, "Refund issuance requirements are not established")
     candidate = original
     payload = {"decision": decision.model_dump_json(), "role": role.value}
     if decision.decision == "edit":

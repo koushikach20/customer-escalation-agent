@@ -72,6 +72,7 @@ def _graph(
     llm: LLMClient, *, placed_at: datetime = NOW, judge: LLMClient | None = None,
     retriever: Callable[[str, int], SearchPolicyOut] | None = None,
     payment_read: Callable[[str], dict[str, Any]] | None = None,
+    order_read: Callable[[str], dict[str, Any]] | None = None,
     shipment_events: list[dict[str, Any]] | None = None,
 ) -> CompiledStateGraph:
     """Build the graph with deterministic reads and guarded test writes."""
@@ -87,10 +88,10 @@ def _graph(
         hard_escalation_reasons=hard_escalation_reasons,
         retriever=retriever or (lambda query, top_k: SearchPolicyOut(hits=[HIT, OLD_HIT])),
         toolbox={
-            "get_order": lambda order_id: {
+            "get_order": order_read or (lambda order_id: {
                 "order_id": order_id, "customer_id": "C001", "placed_at": placed_at,
                 "items": [], "total_amount": 2499, "status": "delivered",
-            },
+            }),
             "get_shipment": lambda order_id: {
                 "order_id": order_id, "status": "damage_reported", "events": shipment_events or [],
             },
@@ -179,7 +180,7 @@ def test_required_missing_evidence_can_still_be_requested(note: str, field: str,
         retriever=lambda q, k: SearchPolicyOut(hits=[HIT, rule]),
     ))
     assert state["resolution"].decision == "needs_info"
-    assert state["resolution"].missing_info == [field]
+    assert state["resolution"].missing_info == (["photo"] if field == "damage photo" else [field])
     assert json.loads(llm.calls[2][1])["damage_evidence"]["photo_attachment"] == photo_status
     assert not state.get("approval") and len(llm.calls) == 3
 
