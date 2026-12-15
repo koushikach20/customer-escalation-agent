@@ -24,8 +24,8 @@ The backend image is shared by all three Python services and runs as UID 10001 w
 named volumes. Docker copies the image's writable state subdirectories into fresh volumes.
 [Docker named-volume initialization](https://docs.docker.com/engine/storage/volumes/).
 The image uses the existing Python pins and a separately pinned CPU Torch wheel.
-Image build and first model preparation require network access. Linux image size, peak memory
-and startup time remain unmeasured.
+Image build and first model preparation require network access. Image size, peak memory, and
+resource usage remain unmeasured.
 
 ## First startup in PowerShell
 
@@ -119,6 +119,38 @@ docker volume ls --filter label=com.docker.compose.project=p10accept
 docker compose --env-file .env.compose -p p10accept down --volumes
 ```
 
+## P10 local container acceptance
+
+Manual acceptance passed on December 15, 2026, using the isolated Compose project `p10accept`.
+The host ran Docker Desktop 4.44.2, Docker Client and Engine 28.3.2, and Docker Compose 2.39.1.
+It used WSL 2 with a Linux amd64 engine in the `desktop-linux` context.
+
+- **Build and startup.** The Docker images built successfully. `api`, `enterprise`, and `frontend`
+  became healthy, and `prepare-retrieval` exited with code 0. Only the frontend published
+  `127.0.0.1:8080`. `GET /api/health` through Nginx returned status `ok`.
+- **SPA and proxy.** `GET /`, `GET /requests/id/p10-probe`, and `GET /audit` each returned
+  HTTP 200. `GET /api/requests/p10-probe` returned HTTP 404 with content type `application/json`
+  and body `{"detail":"Unknown request"}`. An authenticated enterprise order read from the API
+  container returned HTTP 200 and printed `Enterprise read OK`.
+- **Persistence and warm startup.** A `p10_probe` table with the value `retained` was written to
+  each isolated database. Compose `down` removed containers and networks while preserving the
+  named volumes. Compose `up` with `PREPARE_HF_HUB_OFFLINE=1` completed retrieval preparation,
+  brought all three long-running services back to healthy, and returned `ok` through
+  `/api/health` again. The probes confirmed `MOCK_BACKEND_DB retained`,
+  `CHECKPOINT_DB retained`, and `AUDIT_DB retained`.
+
+Compose reported warm recreation durations of 69.2 seconds for `prepare-retrieval`, 69.2 seconds
+for `enterprise`, 68.3 seconds for `api`, and 75.4 seconds for `frontend`. These durations overlap
+and cannot be used as independent service initialization timings or benchmark results.
+
+The HTTP checks verified SPA route serving. The earlier native live browser acceptance is recorded
+separately in the [frontend guide](frontend.md). The storage probes verified mounted SQLite
+persistence, while the offline regression suite covers workflow and approval recovery. Offline
+retrieval startup exercised cached model and index assets. Production containers do not expose
+`FakeLLM` injection, and offline LLM generation and full live workflow execution inside Docker
+remain unverified. No live resolution requests or provider calls were intentionally made during
+this container acceptance.
+
 ## Manual P10 container acceptance
 
 Choose an unused `APP_PORT` and a fresh project name if `p10accept` has been used before.
@@ -207,10 +239,11 @@ named volumes and retain the existing Windows demonstration databases and eviden
 The GitHub Actions workflow runs on push and pull request. The backend job installs CPU
 dependencies, runs Ruff and offline pytest, then validates Compose configuration. The frontend
 job uses npm ci, typecheck, ESLint, Vitest in non-watch mode and Vite production build. Both jobs
-cache downloaded dependencies. Images and integrated startup are checked through the manual
-procedure above. Neither job needs provider credentials.
+cache downloaded dependencies, and neither job needs provider credentials. Remote GitHub Actions
+execution remains unverified. The last verified local counts were 336 backend tests and 39
+frontend tests.
 
-P11 owns the deferred evaluation work. Before P12 exposes any service publicly, review
-authentication and authorization, TLS, secret injection, backup and restore, resource measurements,
-and SQLite concurrency limits. The current local demo authorization and loopback port are meant
-for evaluation.
+P11 evaluation and quality improvements remain pending. The demo role header does not provide
+production authentication. Public deployment requires appropriate authentication, authorization,
+TLS, secret management, backup and restore, resource measurements, and deployment safeguards that
+account for SQLite concurrency limits.

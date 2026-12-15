@@ -10,7 +10,10 @@ docker compose --env-file .env.compose up --build -d --wait --wait-timeout 900
 ```
 
 Open http://127.0.0.1:8080. The first startup downloads the embedding model and builds the Linux policy index.
-See the [deployment guide](docs/deployment.md) for exact setup, package acceptance, persistence and reset commands.
+P10 local container acceptance passed on December 15, 2026. It verified image builds, service
+health, SPA route responses, API proxy behavior, and SQLite persistence after recreation. Full
+live workflow execution inside Docker and remote GitHub Actions execution remain unverified.
+See the [acceptance record and deployment commands](docs/deployment.md#p10-local-container-acceptance).
 
 
 ## Data and golden set (items 6 and 7)
