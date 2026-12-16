@@ -24,7 +24,11 @@ from domain.refunds.contracts import (
 )
 
 from domain.refunds.risk_policy import ApproverRole, required_approver
-from domain.refunds.information import effective_missing_fields, missing_order_details, resolve_refund_fields
+from domain.refunds.coverage import unsupported_information
+from domain.refunds.information import (
+    canonical_fields, denial_fields, effective_missing_fields, missing_order_details,
+    resolve_refund_fields, subscription_fields,
+)
 from domain.refunds.search_context import SearchEvidence, evidence_query, focused_policy_query, transition_clause
 
 from agent.prompts import load_parse_prompt
@@ -107,9 +111,9 @@ def parse_intent(state: AgentState, deps: GraphDeps) -> AgentState:
     state["parsed_intent"] = intent
     state["early_needs_info"] = False
     state["missing_info"] = effective_missing_fields(intent)
-    if intent.reason_code is ReasonCode.SUBSCRIPTION_CANCEL and not intent.order_id:
-        # Subscription policy can use a renewal date without a store order.
-        state["missing_info"] = [field for field in state["missing_info"] if field != "order_id"]
+    if (intent.request_type == RequestType.REFUND and intent.reason_code is ReasonCode.SUBSCRIPTION_CANCEL
+            and not intent.order_id):
+        state["missing_info"] = subscription_fields(state["missing_info"], request.text, deps.now().date())
     if intent.request_type in {RequestType.REFUND, RequestType.REPLACEMENT}:
         if intent.reason_code is ReasonCode.UNKNOWN and "reason" not in state["missing_info"]:
             state["missing_info"].append("reason")
@@ -305,6 +309,11 @@ async def gather_evidence(state: AgentState, deps: GraphDeps) -> AgentState:
     )
     if policy.ok:
         state["policy_hits"] = SearchPolicyOut.model_validate(policy.data).hits
+        if verified_order is not None:
+            state["missing_info"] = denial_fields(
+                intent, state["missing_info"], verified_order, payments, state.get("refund_history"),
+                applicable_policy_hits(state), state["request"].text,
+            )
     else:
         _add_reasons(state, EscalationReason.TOOL_FAILURE)
     _audit(state, AuditEventType.POLICY_RETRIEVED, node="gather_evidence", call_id=policy.call_id,
@@ -328,6 +337,13 @@ def hard_rule_check(state: AgentState, deps: GraphDeps) -> AgentState:
     applicable_hits = applicable_policy_hits(state)
     if reasons:
         _audit(state, AuditEventType.ESCALATED, node="hard_rule_check", reasons=reasons)
+    elif not state.get("escalation_reasons") and unsupported_information(
+        intent, state["request"].text, applicable_hits,
+    ):
+        state["missing_info"] = []
+        _add_reasons(state, EscalationReason.POLICY_SILENT)
+        _audit(state, AuditEventType.ESCALATED, node="hard_rule_check",
+               reason=EscalationReason.POLICY_SILENT.value, retrieved_hits=len(applicable_hits))
     elif (not state.get("escalation_reasons") and not state.get("missing_info")
           and not any(not transition_clause(hit.doc_id, hit.section) for hit in applicable_hits)):
         _add_reasons(state, EscalationReason.POLICY_SILENT)
@@ -426,7 +442,7 @@ def complete(state: AgentState, decision: Decision, reasoning: str) -> AgentStat
         confidence=intent.confidence if intent else 0,
         requires_approval=False,
         escalation_reasons=state.get("escalation_reasons", []),
-        missing_info=state.get("missing_info", []) if decision == Decision.NEEDS_INFO else [],
+        missing_info=canonical_fields(state.get("missing_info", [])) if decision == Decision.NEEDS_INFO else [],
     )
     _audit(state, AuditEventType.RESPONSE_RETURNED, node="needs_info" if decision == Decision.NEEDS_INFO
            else "escalate", decision=decision.value)
@@ -512,7 +528,8 @@ async def execute_actions(state: AgentState, deps: GraphDeps) -> AgentState:
     resolution = state["resolution"]
     payload = deps.approval_record(approval.request_id) if deps.approval_record else None
     if (
-        approval.status not in {ApprovalStatus.APPROVED, ApprovalStatus.EDITED}
+        resolution.decision != Decision.ELIGIBLE
+        or approval.status not in {ApprovalStatus.APPROVED, ApprovalStatus.EDITED}
         or not state["verifier"].passed or payload is None
         or payload.get("resolution") != resolution.model_dump_json()
         or approval.request_id != state["request"].request_id

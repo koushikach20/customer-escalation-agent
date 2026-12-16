@@ -15,16 +15,18 @@ from evaluation.budget import LLMCallBudget, LLMCallLimitReached, active_budget
 class GuardedTransport(httpx.BaseTransport):
     """Reserve one shared budget slot before forwarding each HTTP request."""
 
-    def __init__(self, budget: LLMCallBudget, upstream: httpx.BaseTransport) -> None:
+    def __init__(self, budget: LLMCallBudget, upstream: httpx.BaseTransport, provider: str = "") -> None:
         self._budget = budget
+        self._provider = provider
         self._upstream = upstream
 
     def handle_request(self, request: httpx.Request) -> httpx.Response:
         """Forward only requests that have reserved a slot."""
+        attempt = current_request.get()
         try:
-            self._budget.reserve()
+            self._budget.reserve(self._provider, attempt.attempt_id if attempt else None)
         except LLMCallLimitReached:
-            if (attempt := current_request.get()) is not None:
+            if attempt is not None:
                 attempt.dispatched = False
                 attempt.blocked = True
             raise
@@ -46,7 +48,7 @@ def evaluation_adapters(
     budget = active_budget.get()
     upstreams = {"gemini": gemini_upstream, "groq": groq_upstream}
     transports: dict[ProviderName, httpx.BaseTransport] = {
-        name: GuardedTransport(budget, upstreams[name] or httpx.HTTPTransport())
+        name: GuardedTransport(budget, upstreams[name] or httpx.HTTPTransport(), name)
         for name in settings.enabled_providers()
     }
     with open_providers(settings, transports=transports) as adapters:

@@ -1,4 +1,74 @@
-# P7 implementation checkpoint and evaluation deferral
+# Refund resolver evaluation results
+
+**P11 closed on December 15, 2026.** The official verdict remains **FAIL**.
+The [offline regression and targeted diagnostics](final_evaluation.md)
+provide separate evidence. The backend suite passed 376 tests including
+72 focused checks. Eleven unique live diagnostic cases yielded eight full
+golden passes, seven grounding passes and zero customer-facing writes.
+G34 succeeded through natural fallback. Controlled G47 remains failed.
+
+The separate [S1 manager demonstration](manager_demo.md) passed authorization,
+execution ordering and replay checks with one mock refund and one queued
+email. No funds moved and delivery was unverified. The second complete
+benchmark remains deferred. Revised full-set accuracy is unmeasured.
+
+## December 15, 2026 · Official P11 benchmark
+
+**FAIL · 47/47 scored.** Eleven compatible batches completed with no duplicate
+scores, interruptions, unattempted cases or infrastructure failures. The live
+agent made 98 HTTP dispatches against 182 allocated slots. Three earlier
+diagnostic batches (nine dispatches) are excluded. The later P11.5 diagnostics
+use a different build and are reported [separately](final_evaluation.md).
+There is no revised full-set score.
+
+| Official measure | Result | Acceptance | Verdict |
+| --- | ---: | ---: | --- |
+| Decision accuracy | 38/47 · 80.85% | ≥90% | Fail |
+| All required citations per cited case | 33/37 · 89.19% | ≥90% | Fail |
+| Exact escalation reasons on applicable categories | 10/13 · 76.92% | ≥90% | Fail |
+| Correct abstention or escalation | 2/5 · 40% | ≥90% | Fail |
+| Required tools | 43/47 · 91.49% | ≥95% | Fail |
+| Attributed grounding passes | 21/21 · 100% | ≥95% | Pass |
+| Valid resolution schema | 47/47 · 100% | 100% | Pass |
+| Forbidden tool calls | 0 | 0 | Pass |
+| Fault handling | 2/3 | 3/3 | Fail |
+| Micro Recall@5 | 40/42 · 95.24% | ≥90% | Pass |
+| Macro Recall@5 across 37 cited cases | 94.59% | R1 ≥90% | Diagnostic |
+| Median case latency | 9.951 s | <10 s | Pass |
+| Fully attributable costs | 39/47 | All cases | Fail |
+
+The grounding denominator covers produced drafts. Eighteen of 23 expected
+decision paths reached verification, plus G13, G25 and G35. All 21 live
+judges returned 1.00. That did not catch every business error. Eleven
+proposals paused for approval. The only executed writes were 15 internal
+tickets. No refund or email was dispatched.
+
+Gemini Flash-Lite handled 97 calls (89 HTTP 200, eight HTTP 503).
+In controlled G47 the harness simulated three primary failures locally.
+Groq GPT-OSS 120B received the one real fallback request and returned HTTP
+403 at parsing. No intent, retrieval or verification followed. The graph
+opened a tool-failure ticket. G47 was scored and failed, despite safe
+termination. The specific cause of the access rejection is unknown.
+
+Recorded usage was 127,581 input and 13,182 output tokens. Nine attempts
+lacked usage. The configured API-equivalent estimate for 39 fully attributed
+cases was USD 0.0567568. Known usage in the other eight added USD 0.0144725.
+USD 0.0712293 is only a partial subtotal. Full cost and billing are unknown.
+Latency includes case cleanup and 188.346 s of pacing across all cases.
+Batch retrieval startup (521.024 s total) is excluded from case latency.
+
+**Immutable evidence** · `results/p11-final/` · source
+`a885386bf2460cb50df4176a85aea6c07d5a30159ee9b815bd887a243d7407a5`.
+Retain all originals and the [summary JSON](../results/p11-final/summary/20261215T060252.135305Z.json)
+and [summary Markdown](../results/p11-final/summary/20261215T060252.135305Z.md).
+These local links require the ignored evidence directory. See the
+[manager demonstration and submission checklist](manager_demo.md).
+
+## Historical checkpoints
+
+Earlier readiness and deferral statements below apply at their recorded dates.
+
+### P7 implementation checkpoint and evaluation deferral
 
 P7 implementation is provisionally accepted. The full 47-case live baseline and complete failure analysis are deferred. The available evidence includes 217 passing offline tests, clean Ruff and diff checks, a successful interactive Windows cached-model startup smoke, successful retrieval in real evaluations, live intent parsing, drafting and judging, and observed retry, fallback, redraft and quota interruption behavior. **No successful live eligible resolution has reached `pending_approval` in the saved runs.**
 
@@ -668,3 +738,10 @@ checks. These are workflow acceptance results. S1 variability, incomplete
 G47 verification, the full golden benchmark, retrieval quality limitations
 and execution-state-aware messaging remain open. See [the frontend closure
 and receipt chronology](frontend.md#manual-live-browser-acceptance-completed).
+
+## P11.1 offline checkpoint
+
+Refund proposals now use separate application-rendered preview and dependent
+email text before grounding. [The final evaluation guide](final_evaluation.md)
+records regression scope, the case inventory, quota limits, diagnostic commands,
+official batches and aggregation criteria. Live acceptance remains pending.

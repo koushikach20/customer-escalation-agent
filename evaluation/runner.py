@@ -51,6 +51,8 @@ class BatchRun:
     provider_calls: int
     max_llm_calls: int | None
     timing: dict[str, Any] = field(default_factory=dict)
+    configuration: dict[str, Any] = field(default_factory=dict)
+    sources: list[dict[str, Any]] = field(default_factory=list)
 
     @property
     def scores(self) -> list[CaseScore]:
@@ -60,24 +62,30 @@ class BatchRun:
 
 def run_evaluation(
     agent: Agent, cases: list[GoldenCase], max_llm_calls: int | None = None,
+    *, intervals: dict[str, float] | None = None,
 ) -> BatchRun:
     """Run cases with one shared budget and stop on quota or a blocked call."""
+    if len({case.id for case in cases}) != len(cases):
+        raise ValueError("Duplicate evaluation case")
+    budget = LLMCallBudget(max_llm_calls, intervals)
     started = perf_counter()
     lifecycle = getattr(agent, "evaluation_batch", nullcontext)
     with lifecycle() as timing:
         if timing and timing.get("startup_failure_phase"):
             batch = BatchRun(list(cases), [], 0, max_llm_calls)
         else:
-            batch = _run_cases(agent, cases, max_llm_calls)
+            batch = _run_cases(agent, cases, budget)
     batch.timing = {**(timing or {}), "batch_wall_seconds": perf_counter() - started}
+    batch.timing["provider_wait_seconds"] = budget.wait_seconds
+    batch.timing["pacing_seconds_by_attempt_id"] = budget.wait_by_attempt
+    batch.configuration["intervals"] = budget.intervals
     return batch
 
 
 def _run_cases(
-    agent: Agent, cases: list[GoldenCase], max_llm_calls: int | None,
+    agent: Agent, cases: list[GoldenCase], budget: LLMCallBudget,
 ) -> BatchRun:
     attempts = []
-    budget = LLMCallBudget(max_llm_calls)
     token = active_budget.set(budget)
     try:
         for case in cases:
@@ -130,7 +138,7 @@ def _batch_details(batch: BatchRun) -> dict[str, Any]:
     failed = [attempt.case.id for attempt in batch.attempts if attempt.execution_status == "failed"]
     interrupted = {attempt.case.id: attempt.interruption_reason for attempt in batch.attempts
                    if attempt.execution_status == "interrupted"}
-    unattempted = planned[len(attempted):]
+    unattempted = [case_id for case_id in planned if case_id not in attempted]
     resume = [case_id for case_id in planned if case_id not in completed]
     expected_verification = [
         case.id for case in batch.planned if case.expected.decision in {Decision.ELIGIBLE, Decision.NOT_ELIGIBLE}
@@ -174,7 +182,7 @@ def _case_payload(batch: BatchRun) -> list[dict[str, Any]]:
     cases.extend({
         "case_id": case.id, "category": case.category.value, "execution_status": "unattempted",
         "business_status": None, "interruption_reason": None, "checks": None, "record": None,
-    } for case in batch.planned[len(batch.attempts):])
+    } for case in batch.planned if case.id not in {a.case.id for a in batch.attempts})
     return cases
 
 
@@ -272,6 +280,13 @@ def write_reports(batch: BatchRun, agent_name: str, output_dir: Path) -> tuple[s
                      f"{len(expected_verification) - len(unreached)}/{len(expected_verification)}"
                      f" (unreached: {', '.join(unreached) or 'none'})")
     lines.append(f"- Batch wall time - {batch.timing.get('batch_wall_seconds', 0):.3f} s")
+    lines.append(f"- Provider pacing seconds (included in latency) - {batch.timing.get('provider_wait_seconds', {})}")
+    cited = [s for s in scores if s.expected_citations]
+    macro = sum(s.retrieved_citations / s.expected_citations for s in cited) / len(cited) if cited else None
+    lines.append(f"- Diagnostic macro Recall@5 - {_format('macro', macro)} ({len(cited)} cited cases)")
+    lines.append("- USD figures estimate configured API-equivalent cost. Actual billing unknown.")
+    for source in batch.sources:
+        lines.append(f"- {source['kind']} {source['file']} - {source['ids']} ({source['calls']} calls)")
     if blocked:
         lines.append(f"- Failed startup phase - {batch.timing['startup_failure_phase']}")
         lines.append(f"- Startup error - {batch.timing['startup_error']}")
@@ -329,6 +344,11 @@ def write_reports(batch: BatchRun, agent_name: str, output_dir: Path) -> tuple[s
     output_dir.mkdir(parents=True, exist_ok=True)
     path = output_dir / f"{timestamp}.json"
     report = {
+        "configuration": batch.configuration, "sources": batch.sources,
+        "macro_recall_at_5": macro, "actual_billed_usd": None,
+        "cost_basis": "configured USD per million tokens, unavailable if unattributed",
+        "scored_case_ids": [s.case_id for s in scores],
+        "full_set_scored": {s.case_id for s in scores} == {c.id for c in load_golden()},
         **details, "agent": agent_name, "passed": passed, "budget_exceeded": budget_exceeded,
         "targets": TARGETS, "missed_targets": misses["Overall"], "overall": metrics["Overall"],
         "categories": {name: values for name, values in metrics.items() if name != "Overall"},

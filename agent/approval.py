@@ -13,7 +13,9 @@ from agent.resolution import _facts, _order, bind_action, check_grounding, suppo
 from agent.state import AgentState
 from core.contracts import ApprovalDecision, ApprovalRequest, ApprovalStatus, AuditEventType, VerifierReport
 from core.llm.errors import LLMInvalidOutput, LLMUnavailable
-from domain.refunds.contracts import EscalationReason, GetRefundHistoryOut, ProposedAction, Resolution, ResolveStatus
+from domain.refunds.contracts import Decision, EscalationReason, GetRefundHistoryOut, ProposedAction, Resolution, ResolveStatus
+from domain.refunds.decision import proposal_blocker
+from domain.refunds.messaging import refund_preview
 from domain.refunds.risk_policy import APPROVAL_TTL_HOURS, ApproverRole, required_approver
 
 HUMAN_ROLES = {ApproverRole.SUPPORT_AGENT: 1, ApproverRole.MANAGER: 2}
@@ -45,6 +47,11 @@ def approval_id(request_id: str) -> str:
 def approval_gate(state: AgentState, deps: GraphDeps) -> AgentState:
     """Record the verified proposal before the graph interrupts."""
     resolution = state["resolution"]
+    if resolution.decision != Decision.ELIGIBLE:
+        if resolution.proposed_actions:
+            raise PermissionError("Non-eligible decisions cannot authorize actions")
+        resolution = resolution.model_copy(update={"amount": None})
+        state["resolution"] = resolution
     role = role_for(resolution) if state["verifier"].passed else None
     state["status"] = ResolveStatus.COMPLETED
     if role is not None:
@@ -79,9 +86,9 @@ def _edit(resolution: Resolution, fields: dict[str, Any]) -> Resolution:
     if fields.keys() - {"amount", "customer_message"}:
         raise DecisionError(422, "Only amount and customer_message may be edited")
     data = resolution.model_dump(mode="json")
-    for field, tool, argument, target in (
-        ("amount", "issue_refund", "amount", "amount"),
-        ("customer_message", "send_customer_email", "body", "customer_message_draft"),
+    for field, tool, argument in (
+        ("amount", "issue_refund", "amount"),
+        ("customer_message", "send_customer_email", "body"),
     ):
         if field not in fields:
             continue
@@ -98,7 +105,11 @@ def _edit(resolution: Resolution, fields: dict[str, Any]) -> Resolution:
         if action is None:
             raise DecisionError(422, f"No proposed action supports editing {field}")
         action["args"][argument] = value
-        data[target] = value
+        if field == "amount":
+            data["amount"] = value
+            data["customer_message_draft"] = refund_preview(value, resolution.currency)
+        elif not any(a.tool == "issue_refund" for a in resolution.proposed_actions):
+            data["customer_message_draft"] = value
     try:
         data["proposed_actions"] = [
             bind_action(resolution.request_id, ProposedAction.model_validate(action))
@@ -145,6 +156,11 @@ async def prepare_decision(
         raise DecisionError(410, "Approval expired")
     _require_role(role, approval.required_role)
     original = state["resolution"]
+    if decision.decision != "reject" and (
+        original.decision != Decision.ELIGIBLE
+        or proposal_blocker(state["parsed_intent"].reason_code, _order(_facts(state)))
+    ):
+        raise DecisionError(422, "Refund issuance requirements are not established")
     candidate = original
     payload = {"decision": decision.model_dump_json(), "role": role.value}
     if decision.decision == "edit":
