@@ -1,5 +1,7 @@
 # Final evaluation
 
+> [Reviewed evidence](evidence/README.md) includes the [official benchmark](evidence/official-benchmark.md) and [separate diagnostics](evidence/post-fix-diagnostics.md). Raw run files are private. Local-only identifiers below preserve provenance.
+
 **P11 closed · production frozen · S1 manager demonstration passed.** Start with the
 [official results](eval_results.md) and [isolated manager runbook](manager_demo.md).
 The second full benchmark is deferred until mandatory submission materials
@@ -8,16 +10,16 @@ are ready. Post-fix accuracy on all 47 cases has **not** been measured.
 ## December 15, 2026 · Post-fix live diagnostics
 
 All five reports under `results/p11-5-diagnostics/` carry `diagnostic: true`
-and the P11.5 fingerprint below. Each link identifies an original JSON file
+and the P11.5 fingerprint below. Each local filename identifies an original JSON file
 with a matching Markdown report. Retain both formats for each attempt.
 
 | UTC report | Scored cases | Unscored attempt | Actual HTTP / cap |
 | --- | --- | --- | ---: |
-| [16:18](../results/p11-5-diagnostics/20261215T161814.843989Z.json) | S11, G16 | G17 blocked before redraft | 16/16 |
-| [16:25](../results/p11-5-diagnostics/20261215T162558.128543Z.json) | G35, G36, G37 | None | 6/6 |
-| [16:36](../results/p11-5-diagnostics/20261215T163635.272720Z.json) | G17 continuation | None | 3/6 |
-| [16:47](../results/p11-5-diagnostics/20261215T164719.693701Z.json) | S6, G20, G22, G33 | G34 blocked before parse | 19/19 |
-| [17:03](../results/p11-5-diagnostics/20261215T170305.536751Z.json) | G34 continuation | None | 6/6 |
+| 16:18 (local only `results/p11-5-diagnostics/20261215T161814.843989Z.json`) | S11, G16 | G17 blocked before redraft | 16/16 |
+| 16:25 (local only `results/p11-5-diagnostics/20261215T162558.128543Z.json`) | G35, G36, G37 | None | 6/6 |
+| 16:36 (local only `results/p11-5-diagnostics/20261215T163635.272720Z.json`) | G17 continuation | None | 3/6 |
+| 16:47 (local only `results/p11-5-diagnostics/20261215T164719.693701Z.json`) | S6, G20, G22, G33 | G34 blocked before parse | 19/19 |
+| 17:03 (local only `results/p11-5-diagnostics/20261215T170305.536751Z.json`) | G34 continuation | None | 6/6 |
 
 **13 attempts, 11 uniquely scored cases, two recovered interruptions and
 50/53 dispatches.** Eight cases passed every applicable golden check.
@@ -74,12 +76,12 @@ made zero HTTP calls. Its continuation recorded the following sequence.
 
 The fallback draft passed verification at 1.00 and yielded the correct
 subscription denial. This was a natural primary failure. One successful
-fallback does not establish persistent access. [Controlled G47](../results/p11-final/20261215T060213.278092Z.json)
+fallback does not establish persistent access. Controlled G47 (local only `results/p11-final/20261215T060213.278092Z.json`)
 remains a scored HTTP 403 failure at fallback parsing.
 
 ## P11.5 bounded correctness review
 
-The [December 15 official campaign](../results/p11-final/summary/20261215T060252.135305Z.md)
+The December 15 official campaign (local only `results/p11-final/summary/20261215T060252.135305Z.md`)
 is immutable. Its source fingerprint is
 `a885386bf2460cb50df4176a85aea6c07d5a30159ee9b815bd887a243d7407a5`.
 All 47 cases completed. **Overall verdict FAIL.** Decisions passed 38/47,

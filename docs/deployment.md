@@ -1,5 +1,13 @@
 # Deployment and packaging
 
+## Final submission
+
+Use local Docker Compose from a clean checkout. No public cloud deployment or historical databases are required. See the [reviewer evidence](evidence/README.md) and [final Docker measurements](evidence/docker-acceptance.md). The earlier P10 record below documents restart persistence separately.
+
+Use synthetic complaints only. The role selector sends a simulated identity. Anyone with access could select manager, so keep the application on loopback. Refunds affect a mock ledger. Queued messages have no confirmed delivery. The page at [Evaluation](http://127.0.0.1:8080/evaluation) presents recorded evidence without running a benchmark.
+
+For zero-payment use, obtain personal free-tier credentials from the enabled providers only if you have verified free quota and disabled paid access. The app has no billing cutoff. If free access is unavailable, use the repository evidence and skip live generation. A local mock-service key is a separate random secret you create yourself. Never paste credentials into tracked examples or frontend settings.
+
 ## Services and prerequisites
 
 Use Docker Desktop with the Linux engine and Docker Compose v2 on Windows. Run the commands below in
@@ -24,8 +32,7 @@ The backend image is shared by all three Python services and runs as UID 10001 w
 named volumes. Docker copies the image's writable state subdirectories into fresh volumes.
 [Docker named-volume initialization](https://docs.docker.com/engine/storage/volumes/).
 The image uses the existing Python pins and a separately pinned CPU Torch wheel.
-Image build and first model preparation require network access. Image size, peak memory, and
-resource usage remain unmeasured.
+Image build and first model preparation require network access. See the [measured local resource profile](evidence/docker-acceptance.md).
 
 ## First startup in PowerShell
 
@@ -73,7 +80,55 @@ If preparation was interrupted or fails validation, inspect its logs. For an iso
 demo, remove the retrieval volume only after stopping Compose and checking the project/volume name.
 Then rerun startup to build clean retrieval assets while preserving both database volumes.
 
+## Windows build transfer errors
+
+If BuildKit reports `invalid file request` for a Dockerfile or source file in a synchronized folder, first try a clean checkout in an ordinary local folder outside OneDrive. Use the same startup steps above. Do not copy an existing runtime directory into the checkout.
+
+The fallback used at P12.3A was to stream ordinary file contents instead of Windows reparse metadata. The following equivalent commands use optional host Python 3.11 with its standard library. Run from the repository root after configuring the private environment file. The allowlist is specific to this frozen revision. The image tags match the shared backend and the Compose project named `resolverreview`. Use an unused project name and free port. Keep this project name for subsequent commands.
+
+```powershell
+@'
+import io, pathlib, subprocess, tarfile
+P = pathlib.Path
+for base,tag,files,dirs in [
+    (P('.'),'customer-escalation-backend:local',
+     ['requirements.txt','requirements-cpu.txt','evaluation/__init__.py','evaluation/policy_worker.py','tools/container_startup.py'],
+     ['core','agent','domain','service']),
+    (P('frontend'),'resolverreview-frontend',
+     ['package.json','package-lock.json','nginx.conf','index.html','vite.config.ts','tsconfig.json','postcss.config.js','tailwind.config.js'],['src'])]:
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf,mode='w') as tar:
+        paths = [base/name for name in ['Dockerfile','.dockerignore']+files]
+        for folder in dirs:
+            paths.extend(p for p in (base/folder).rglob('*') if p.is_file() and
+                         not any(a.startswith('.') or a in ('__pycache__','node_modules','results') for a in p.parts) and
+                         p.suffix.lower() in ('.py','.sql','.json','.md','.txt','.ts','.tsx','.css','.yaml','.yml','.csv'))
+        for path in sorted(paths):
+            data = path.read_bytes()
+            entry = tarfile.TarInfo(path.relative_to(base).as_posix())
+            entry.size = len(data)
+            tar.addfile(entry,io.BytesIO(data))
+    subprocess.run(['docker','build','--quiet','-t',tag,'-'],input=buf.getvalue(),check=True)
+'@ | py -3.11 -
+if ($LASTEXITCODE -ne 0) { throw 'Image build failed' }
+docker compose --env-file .env.compose -p resolverreview up --no-build -d --wait --wait-timeout 900
+docker compose --env-file .env.compose -p resolverreview ps -a
+```
+
+For this alternative, add `-p resolverreview` before the subcommand in all remaining Compose examples. A cold start needs network access for images, packages and model assets. If health checks fail, inspect `ps -a` and local service logs privately, verify the port, free disk space and the configured keys. A failed model download requires online preparation before offline startup.
+
 ## Warm operation and recovery
+
+For the default project, shut down and restart with the same configuration. Ordinary down preserves the named volumes. Avoid volume removal or pruning. After startup check for a successful preparation exit, three healthy services, a JSON health result and the Evaluation page in the browser. Substitute your configured port if needed.
+
+```powershell
+docker compose --env-file .env.compose down
+docker compose --env-file .env.compose up -d --no-build --wait --wait-timeout 900
+docker compose --env-file .env.compose ps -a
+Invoke-RestMethod http://127.0.0.1:8080/api/health
+Start-Process http://127.0.0.1:8080/evaluation
+```
+
 
 Set `PREPARE_HF_HUB_OFFLINE=1` in `.env.compose` after preparation if
 you want later initialization runs to use cached assets exclusively. API retrieval always starts
@@ -108,7 +163,9 @@ Keep one worker and local volumes, avoid duplicate concurrent submissions, and c
 request status before making a deliberate retry. Proxy retries are disabled. Lock boundaries,
 idempotency behavior and business logic are unchanged.
 
-### Destructive reset for an isolated demo
+### Historical reset example for a disposable demo
+
+Skip this section for submission, acceptance and recording. Never reset retained evidence or a project you need to restart.
 
 Verify the Compose project name and volume list first. The following deletes all three named
 volumes for the specified project, including enterprise data, approvals, audit and retrieval
@@ -234,16 +291,16 @@ For an API startup failure, check provider configuration, retrieval logs and vol
 If the host port is busy, select another `APP_PORT`. Run these commands only against isolated
 named volumes and retain the existing Windows demonstration databases and evidence.
 
-## CI and later checkpoints
+## CI and historical P10 status
 
 The GitHub Actions workflow runs on push and pull request. The backend job installs CPU
 dependencies, runs Ruff and offline pytest, then validates Compose configuration. The frontend
 job uses npm ci, typecheck, ESLint, Vitest in non-watch mode and Vite production build. Both jobs
 cache downloaded dependencies, and neither job needs provider credentials. Remote GitHub Actions
-execution remains unverified. The last verified local counts were 336 backend tests and 39
-frontend tests.
+execution remains unverified. At P10, 336 backend tests and 39 frontend tests had passed locally.
+The [later verification record](frontend.md#p122-verification) covers 376 backend and 47 frontend tests.
 
-P11 evaluation and quality improvements remain pending. The demo role header does not provide
+P11 was pending at P10. The [completed evaluation](evidence/official-benchmark.md) records the subsequent FAIL verdict. The demo role header does not provide
 production authentication. Public deployment requires appropriate authentication, authorization,
 TLS, secret management, backup and restore, resource measurements, and deployment safeguards that
 account for SQLite concurrency limits.

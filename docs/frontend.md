@@ -2,6 +2,8 @@
 
 ## P12.2 reviewer guide
 
+See the [reviewed offline screenshots](evidence/README.md#reviewed-screenshots). Earlier preview folders and live run files are private local artifacts.
+
 The React app lives in `frontend/`. Open **Evaluation** at `/evaluation` from the sidebar or follow the benchmark link on Overview. Dashboard counts use this browser's remembered IDs and API evidence. The approval queue is service-backed. Evaluation is independent of both.
 
 - The December 15 historical benchmark retains its FAIL verdict, denominators, category breakdown, missing costs and source fingerprint. Only 18 of 23 expected paths reached verification. The 21 judged drafts include three other paths.

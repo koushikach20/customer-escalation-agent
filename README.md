@@ -1,5 +1,7 @@
 # Project 12 – Customer Escalation & Refund Resolver
 
+[Reviewer evidence and screenshots](docs/evidence/README.md) | [Fresh-clone Docker guide](docs/deployment.md) | [Official 47-case benchmark (FAIL)](docs/evidence/official-benchmark.md)
+
 ## Docker Compose evaluator startup
 
 On Windows with Docker Desktop running Linux containers, copy `.env.example` to `.env.compose` if it does not exist, then set a
