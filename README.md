@@ -6,8 +6,6 @@ A production-oriented, policy-grounded agentic AI service for synthetic customer
 
 **[Run locally](#quick-start) · [Docker guide](docs/deployment.md) · [Architecture](docs/architecture.md) · [API](docs/api.md) · [Evaluation evidence](docs/evidence/README.md)**
 
-**Technical report (PDF)** — pending publication · **Demonstration video** — pending recording
-
 ## Original problem statement
 
 > Build an agentic AI workflow that interprets a business request, reasons across multiple steps, retrieves enterprise knowledge, invokes external tools/APIs, and generates a structured response with human-in-the-loop approval, hallucination checks, evaluation metrics, failure handling, and deployment as a production-ready service.
@@ -201,7 +199,7 @@ Only **18/23 expected verification paths** reached the judge. Three additional c
 
 ## Local deployment
 
-Docker Compose is the final deployment. Nginx publishes only a loopback port. FastAPI waits for the retrieval job and a healthy internal enterprise service. Three named volumes separate enterprise records, workflow state and retrieval assets.
+The application is deployed locally through Docker Compose. Nginx publishes only a loopback port. FastAPI waits for the retrieval job and a healthy internal enterprise service. Three named volumes separate enterprise records, workflow state and retrieval assets.
 
 The [local acceptance record](docs/evidence/docker-acceptance.md) covers image builds, health checks, nine SPA routes and same-origin API behavior. Fresh retrieval preparation peaked at **570.07 MiB**. Local deployment preserves model initialization, persistent SQLite state and internal networking under a zero-payment constraint. No public cloud deployment was performed. The manager case was a separate live service demonstration.
 
