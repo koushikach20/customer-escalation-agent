@@ -42,6 +42,7 @@ export function OverviewPage() {
     {refreshing && <p role="status" className="muted">Refreshing dashboard data…</p>}
     {cached && <p className="notice" role="status">Cached data is visible. Refresh to check for newer records.</p>}
     <SectionCard title="Browser-local workspace">
+      <Link className="text-link" to="/evaluation">View recorded benchmark and reliability results</Link>
       <p className="muted">Lookup coverage {known.length} of {rows.length} indexed requests. Completed and escalated are workflow states. Needs information is a resolution decision and may overlap with completed.</p>
       {requestIncomplete && !requestLoading && <p className="notice">Request lookups are incomplete. Counts show observed results only.</p>}
       <div className="metric-grid">

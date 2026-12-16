@@ -89,7 +89,9 @@
   .workspace-filters .field { @apply max-w-full; }
   .workspace-filters input, .workspace-filters select { @apply max-w-full; }
   .audit-manual { @apply flex max-w-full flex-wrap items-end gap-3; }
-  .audit-manual input { @apply w-[22rem] font-mono; }
+  .audit-manual, .audit-manual .field { @apply min-w-0 max-w-full; }
+  .audit-manual .field { @apply w-[22rem] grid-cols-1; }
+  .audit-manual input { @apply w-full min-w-0 font-mono; }
   .outcomes { @apply grid max-w-xl gap-2; }
   .outcome-row { @apply grid grid-cols-[minmax(7rem,1fr)_minmax(3rem,2fr)_auto] items-center gap-2; }
   .outcome-row meter { @apply h-3 w-full appearance-none; }
@@ -99,4 +101,15 @@
   .evidence-list strong, .timeline summary, .page-header p { @apply break-words; }
   .plain-list li { overflow-wrap: anywhere; }
   .skip-link { @apply sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-10 focus:rounded-lg focus:bg-white focus:p-3; }
+}
+
+.recordings details { @apply mt-3 border-t border-line pt-3; }
+.recordings summary, #official summary { @apply font-semibold; }
+.recordings ol { @apply my-3 list-decimal space-y-2 pl-5; }
+.recordings .technical { @apply mt-2; }
+#official .table-wrap, #diagnostics dd { min-width: 0; }
+#official code, #diagnostics code { overflow-wrap: anywhere; }
+.timeline summary .event-info { @apply mt-1 block text-sm text-slate-700; }
+@media (max-width: 640px) {
+  #official th, #official td { @apply px-2 py-2 text-xs; }
 }

@@ -58,7 +58,7 @@ function AuditSelection({ selected, select }: { selected: string; select: (id: s
       </label>
       <p className="muted">{visible.length} of {events.length} events{trace.isError ? ' · Cached trace' : ''}</p>
       {events.length && !visible.length ? <EmptyState title="No matching events">Change the event type filter.</EmptyState>
-        : <AuditTimeline trace={visible} />}
+        : <AuditTimeline trace={visible} all={events} />}
     </>}
   </>
 }

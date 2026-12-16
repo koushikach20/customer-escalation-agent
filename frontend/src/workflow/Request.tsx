@@ -17,6 +17,7 @@ function ResolutionSummary({ resolution }: { resolution: Resolution }) {
     <div className="workflow-form">
       <div className="workflow-actions">
         <Badge tone={resolution.decision === 'escalate' ? 'warning' : 'neutral'}>{decisions[resolution.decision]}</Badge>
+        {resolution.decision === 'eligible' && resolution.amount != null && <span>Recommended refund</span>}
         <strong className="resolution-amount">{resolution.amount == null ? 'No recommended amount' : money(resolution.amount, resolution.currency)}</strong>
       </div>
       <dl className="facts">
@@ -87,6 +88,13 @@ function RequestWorkspace({ id }: { id: string }) {
           {label(current.status)}
         </Badge>
       </div>
+      {current.approval && <p className="muted">{{
+        pending: 'Awaiting authorization · ' + label(current.approval.required_role),
+        approved: 'Approval accepted · See execution receipts below.',
+        edited: 'Edited proposal accepted · See execution receipts below.',
+        rejected: 'Approval rejected · No actions authorized by this decision.',
+        expired: 'Approval expired',
+      }[current.approval.status]}</p>}
       <nav aria-label="Request sections" className="workflow-actions section-jump">
         {current.approval && <a className="text-link" href="#human-approval">Human approval</a>}
         <a className="text-link" href="#execution-evidence">Execution evidence</a>
@@ -114,6 +122,6 @@ function RequestWorkspace({ id }: { id: string }) {
     </>}
     {current && (trace.isPending ? <LoadingState message="Loading the audit trace…" />
       : trace.isError ? <ErrorState message={errorText(trace.error)} />
-      : <AuditTimeline trace={events} />)}
+      : <AuditTimeline trace={events} request={current} />)}
   </>
 }

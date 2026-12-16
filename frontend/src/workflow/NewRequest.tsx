@@ -122,7 +122,7 @@ export function ScenariosPage() {
     <PageHeader title="Demo scenarios" description="Choose a synthetic input. Golden expectations describe the test cases. Actual results appear after submission." />
     <div className="workflow-grid">{scenarios.map(item => <SectionCard key={item.id} title={`${item.id} ${item.title}`}>
       <div className="workflow-form">
-        <p className="muted">{item.capability} · Customer {item.customer}</p>
+        <p className="muted">{item.capability}{item.customer && <> · Customer {item.customer}</>}</p>
         <p className="draft">{item.text}</p>
         <div><h3>Golden expectation</h3><p>{item.expected}</p></div>
         {'limitation' in item && <p className="notice">{item.limitation}</p>}

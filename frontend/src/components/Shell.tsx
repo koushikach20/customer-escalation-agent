@@ -1,4 +1,4 @@
-import { Activity, ClipboardList, FlaskConical, LayoutDashboard, PlusSquare, ShieldCheck, Workflow } from 'lucide-react'
+import { Activity, ChartColumn, ClipboardList, FlaskConical, LayoutDashboard, PlusSquare, ShieldCheck, Workflow } from 'lucide-react'
 import { useEffect, useRef } from 'react'
 import { Link, NavLink, Outlet, useLocation } from 'react-router-dom'
 import { useHealth } from '../api/queries'
@@ -11,6 +11,7 @@ const navigation = [
   { to: '/approvals', label: 'Approvals', icon: ShieldCheck },
   { to: '/audit', label: 'Audit explorer', icon: Activity },
   { to: '/scenarios', label: 'Demo scenarios', icon: FlaskConical },
+  { to: '/evaluation', label: 'Evaluation', icon: ChartColumn },
 ]
 
 export function Shell() {

@@ -170,6 +170,9 @@ export function ApprovalReview({ request, blocked, onSettled }: {
               {(refund || email) && <option value="edit">Edit and approve</option>}
             </select>
           </label>
+          <p className="muted">{mode === 'edit' ? 'Edited content must pass reverification before execution.' :
+            mode === 'reject' ? 'Rejection closes the proposal without authorizing its actions.' :
+              'Approval authorizes the proposal. Check execution receipts for the outcome.'}</p>
           {mode === 'edit' && <>
             {refund && <Field id="edited-amount" label="Edited refund amount (optional)" inputMode="decimal"
               placeholder={String(refund.args.amount ?? '')} value={amount} onChange={event => setAmount(event.target.value)} />}

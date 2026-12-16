@@ -43,3 +43,10 @@ it('preserves the identifier on the request detail route', async () => {
   screen.getByText('Request ID: demo_1')
   await screen.findByRole('alert')
 })
+
+it('opens historical evaluation from navigation without evaluation API requests', () => {
+  const fetch = renderWorkspace('/evaluation')
+  expect(screen.getByRole('link', { name: 'Evaluation' }).getAttribute('aria-current')).toBe('page')
+  screen.getByRole('heading', { name: 'Evaluation & Reliability' })
+  expect(fetch.mock.calls.every(([url]) => url.endsWith('/health'))).toBe(true)
+})

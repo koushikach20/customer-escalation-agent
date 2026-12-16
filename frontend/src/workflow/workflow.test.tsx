@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { App } from '../App'
@@ -85,7 +85,7 @@ it('prefills the actual scenario and starts one POST even on repeated submission
   expect(calls).toHaveLength(1)
   const payload = JSON.parse(String(calls[0][1]?.body))
   expect(payload).toMatchObject({ request_id: expect.stringMatching(/^[\da-f-]{36}$/), customer_id: 'C004', text: 'Customer was charged twice for order #3310.' })
-  complete(reply({ ...request, request_id: payload.request_id }))
+  await act(async () => { complete(reply({ ...request, request_id: payload.request_id })) })
   await screen.findByRole('heading', { name: 'Request detail' })
   await screen.findByText('Original submission · current browser session')
 })
@@ -265,4 +265,38 @@ it('preserves audit order, unknown event labels and the prepared-execution disti
     'Action prepared', 'Action receipt recorded', 'future_event',
   ])
   expect(screen.getAllByText(/2026-12-12 06:10:22 UTC/)).toHaveLength(3)
+})
+
+it('keeps prepared refunds unconfirmed after acceptance', () => {
+  const prepared = event('ready', 'tool_called', 'tool:issue_refund', { outcome: 'prepared', idempotency_key: refundKey })
+  render(<ExecutionPanel request={approved} trace={[prepared]} available />)
+  screen.getByText(/Refund prepared/)
+  screen.getByText(/still unconfirmed/)
+  expect(screen.queryByText('succeeded')).toBeNull()
+})
+
+it('summarizes retrieval, role, server refusal, edits and validated receipts in sequence', () => {
+  render(<AuditTimeline request={approved} trace={[
+    event('policy', 'policy_retrieved', 'agent', { hit_count: 5, planned_queries: 2 }),
+    event('review', 'approval_requested', 'agent', { role: 'manager' }),
+    event('denied', 'approval_decided', 'service', { outcome: 'submission_blocked', http_status: 403 }),
+    event('edit', 'verifier_result', 'agent', { node: 'approval_edit', score: 1, passed: true }),
+    refundReceipt, queued,
+  ]} />)
+  screen.getByText(/5 retrieved hits · 2 planned queries/)
+  screen.getByText('Required role: manager')
+  screen.getByText(/Server blocked submission · HTTP 403/)
+  screen.getByText('Edit reverification')
+  screen.getByText(/Mock refund succeeded · Amount 1799/)
+  screen.getByText(/Email queued · delivery unconfirmed/)
+  screen.getByText('#6')
+})
+
+it('prevents a support reviewer from submitting manager-only decisions', async () => {
+  const fetch = browser('/requests/' + id, url => reply(url.endsWith('/trace') ? [] : {
+    ...request, approval: { ...request.approval, required_role: 'manager' },
+  }))
+  await screen.findByText(/selected demo role does not meet/)
+  expect((screen.getByRole('button', { name: 'Review decision' }) as HTMLButtonElement).disabled).toBe(true)
+  expect(fetch.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false)
 })

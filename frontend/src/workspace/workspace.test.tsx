@@ -206,8 +206,10 @@ it.each([200, 503])('shows an audit empty or error state for HTTP %s', async sta
 
 it('shows golden expectations separately and prefills the exact policy-version input without mutation', async () => {
   const fetch = browser('/scenarios', () => reply([]))
-  expect(screen.getAllByRole('heading', { name: 'Golden expectation' })).toHaveLength(6)
+  expect(screen.getAllByRole('heading', { name: 'Golden expectation' })).toHaveLength(7)
   const damage = screen.getByRole('heading', { name: 'S1 Damaged goods' }).closest('section')!
+  screen.getByText(/historical golden case expected a ₹1,299/)
+  screen.getByText(/cannot establish scheduled pickup/)
   within(damage).getByText(/Live behavior varies/)
   fireEvent.click(screen.getByRole('link', { name: 'Use S11 input' }))
   await screen.findByRole('heading', { name: 'New request' })

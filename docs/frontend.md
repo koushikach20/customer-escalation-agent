@@ -1,5 +1,35 @@
 # Frontend workflow
 
+## P12.2 reviewer guide
+
+The React app lives in `frontend/`. Open **Evaluation** at `/evaluation` from the sidebar or follow the benchmark link on Overview. Dashboard counts use this browser's remembered IDs and API evidence. The approval queue is service-backed. Evaluation is independent of both.
+
+- The December 15 historical benchmark retains its FAIL verdict, denominators, category breakdown, missing costs and source fingerprint. Only 18 of 23 expected paths reached verification. The 21 judged drafts include three other paths.
+- The separate P11.5 investigation covers 11 unique cases on another build. Eight passed their full golden checks. Seven passed grounding. Revised full-set accuracy remains unmeasured.
+- Expand recorded S1 for manager refusal, approval, mock refund, queued email and replay equality. G34 shows actual bounded retries and natural fallback. G17 separates the rejected draft and budget stop from its continuation. Controlled G47 remains failed.
+- The test section reports software checks separately. P12.1 reconfirmed 376 backend tests, including the historically recorded 72 focused P11 checks. The backend suite was not repeated for this frontend-only checkpoint.
+
+### P12.2 verification
+
+All 47 frontend tests passed across five files using `npm.cmd test -- --maxWorkers=1 --minWorkers=1` in `frontend/`. The serial run avoids resource contention on the Windows host. TypeScript (`npm.cmd run typecheck`), ESLint (`npm.cmd run lint`) and the Vite production build (`npm.cmd run build`) passed. Browser inspection used headless Chrome with read-only synthetic API fixtures on loopback. Desktop and 390-pixel layouts covered Evaluation, request detail, the pending approval queue and audit explorer. Wide tables support horizontal scrolling. Screenshots are local review assets under `.cache/p122-preview/`. The connected indicator in these previews refers to the fixture server.
+
+### Evidence maintenance
+
+[Official results](eval_results.md), [post-fix investigation](final_evaluation.md) and [manager demonstration](manager_demo.md) are the repository references. The reviewed transcription in [evidence.v1.ts](../frontend/src/evaluation/evidence.v1.ts) uses the official summary dated 20261215T060252.135305Z, five P11.5 reports and the S1 comparison. Keep dates and build fingerprints with the correct population. For future revisions, review the source documents and preserve the existing historical verdict. Include only approved measurements, sanitized sequences and synthetic message text. Never bundle raw reports, runtime databases, local paths, credentials, provider bodies or unreviewed traces.
+
+### Walkthrough
+
+Use **Demo scenarios** to prefill S4 (duplicate), S5 (legal threat), S1 (manager review), S8 (injection), S3 (missing reason), S11 (version conflict) or G35 (unsupported laptop recommendation). Submission stays manual. S11's historical approval expectation differs from the revised clarification about condition and packaging. Scheduled pickup cannot be verified. Actual live results can vary.
+
+Request detail explains hybrid retrieval and distinguishes candidate hits from final citations. Grounding shows the 0.90 threshold when judged. Approval authorizes a proposal. Only matching receipts establish execution. A prepared dispatch can still be unconfirmed and queued mail has no delivery confirmation. The simulated reviewer selector is not identity authentication. Insufficient authority disables submission. Edits require reverification.
+
+The audit explorer preserves original event numbers through filtering. Expand an event for technical details. Counts describe enterprise tool attempts. Live provider labels are partial and do not establish the complete retry history. The static page makes no evaluation requests and provides no execution controls.
+
+## Historical frontend checkpoints
+
+The remaining notes describe earlier versions, their scenario sets, test counts and outstanding work at the time. See the reviewer guide above for current behavior.
+
+
 The branch started at the R3 merge, `1736a6a`, with no existing UI directory. The FastAPI application factory builds a persistent LangGraph workflow backed by SQLite checkpoints and ordered audit events. The frontend uses the service only. The [R3 presentation contract](api.md#presentation-contract-for-p9) and [conditional acceptance](eval_results.md#r3-final-conditional-acceptance) apply.
 
 ## API capability matrix

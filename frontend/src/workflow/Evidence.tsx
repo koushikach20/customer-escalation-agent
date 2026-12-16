@@ -1,6 +1,6 @@
 import type { AuditEvent, ResolveResponse, Resolution } from '../api/contracts'
 import { Badge, SectionCard } from '../components/ui'
-import { emailTool, eventTitle, execution, internalTickets, record, refundTool, string } from './audit'
+import { emailTool, eventSummary, eventTitle, execution, internalTickets, record, refundTool, string } from './audit'
 import { label, money, Timestamp } from './workspace'
 
 const hardRules = new Set([
@@ -10,6 +10,9 @@ const hardRules = new Set([
 export function Evidence({ resolution, trace }: { resolution: Resolution; trace: AuditEvent[] }) {
   return <div className="workflow-grid">
     <SectionCard title="Policy citations">
+      <p className="muted">Dense semantic search uses the embedding model alongside BM25 keyword search. Reciprocal rank fusion combines their rankings. The workflow checks policy versions for applicability before grounding the cited clauses.</p>
+      {trace.filter(item => item.type === 'policy_retrieved').map(item => <p key={item.event_id}>{eventSummary(item, trace)}</p>)}
+      <p>Retrieval hits are candidates. Final citations appear below.</p>
       {resolution.policy_citations?.length ? <ul className="evidence-list">{resolution.policy_citations.map((citation, index) =>
         <li key={`${citation.chunk_id}-${index}`}>
           <strong>{citation.doc_id}</strong><p>Section {citation.section} · Version {citation.version ?? 'unavailable'}</p>
@@ -47,6 +50,7 @@ export function Verification({ request, trace }: { request: ResolveResponse; tra
         <strong>Grounding score {verifier.groundedness_score.toFixed(2)}</strong></div>
       <p>Recorded <Timestamp value={verifier.checked_at} /></p>
       {provider && <p>Verifier provider {provider}</p>}
+      <p className="muted">Grounding threshold 0.90{event?.payload.node === 'approval_edit' && ' · Edited proposal reverified'}</p>
       <h3>Unsupported claims</h3>
       {verifier.unsupported_claims?.length ? <ul className="plain-list">
         {verifier.unsupported_claims.map((claim, index) => <li key={index}>{claim}</li>)}
@@ -57,6 +61,7 @@ export function Verification({ request, trace }: { request: ResolveResponse; tra
 
 export function ProposedActions({ resolution, open }: { resolution: Resolution; open: boolean }) {
   return <SectionCard title="Proposed actions and customer preview">
+    <p className="muted">Draft wording and proposed amounts are previews. Check execution evidence for confirmed outcomes.</p>
     {resolution.proposed_actions?.length ? <ul className="evidence-list">{resolution.proposed_actions.map((action, index) =>
       <li key={`${action.tool}-${index}`}>
         {action.tool === emailTool ? <>
@@ -99,10 +104,13 @@ export function ExecutionPanel({ request, trace, available }: {
       && <p className="notice">The refund succeeded. The dependent email requires follow-up.</p>}
     <ul className="evidence-list">
       <li><h3>Refund</h3><Badge tone={refund.state === 'succeeded' ? 'success' : refund.state === 'failed' ? 'danger' : 'neutral'}>{refund.state}</Badge>
+        {refund.event?.payload.outcome === 'prepared' && <p>Refund prepared · confirmation pending.</p>}
         {refund.receipt && <p>{money(refundAmount, currency)} · Refund {string(refund.receipt.refund_id)} · Order {string(refund.receipt.order_id)} · <Timestamp value={string(refund.receipt.issued_at) ?? refund.event?.ts} /></p>}
         {refund.event && string(refund.event.payload.code) && <p>{label(String(refund.event.payload.code))}</p>}
       </li>
       <li><h3>Customer email</h3><Badge tone={email.state === 'sent' || email.state === 'queued' ? 'success' : email.state === 'failed' ? 'danger' : 'neutral'}>{email.state}</Badge>
+        {request.approval?.status === 'pending' && email.state === 'not executed' && request.resolution?.proposed_actions?.some(action => action.tool === emailTool) &&
+          <p>Waiting for authorization and confirmed refund success.</p>}
         {email.receipt && <p>Message {string(email.receipt.message_id)} · Audit time <Timestamp value={email.event?.ts} /></p>}
         {email.state === 'queued' && <p>Queued by the synthetic backend. Delivery is unconfirmed.</p>}
         {refundBlockedEmail && <p>The refund outcome blocked the dependent email.</p>}
@@ -118,13 +126,15 @@ export function ExecutionPanel({ request, trace, available }: {
   </SectionCard>
 }
 
-export function AuditTimeline({ trace }: { trace: AuditEvent[] }) {
+export function AuditTimeline({ trace, all = trace, request }: { trace: AuditEvent[]; all?: AuditEvent[]; request?: ResolveResponse }) {
   return <SectionCard title="Audit timeline" id="audit-timeline">
     {trace.length ? <ol className="timeline">{trace.map(event =>
       <li key={event.event_id}>
         <details>
-          <summary><strong>{eventTitle(event)}</strong> <span>{event.actor} · <Timestamp value={event.ts} />
-            {string(event.payload.provider) && <> · Provider {string(event.payload.provider)}</>}</span></summary>
+          <summary><span>#{all.indexOf(event) + 1} </span><strong>{eventTitle(event)}</strong> <span>{event.actor} · <Timestamp value={event.ts} />
+            {string(event.payload.provider) && <> · Provider {string(event.payload.provider)}</>}</span>
+            <span className="event-info">{eventSummary(event, all, request)}</span>
+          </summary>
           <p className="technical">Event {event.event_id} · {event.type}</p>
           <pre tabIndex={0} aria-label="Event payload">{JSON.stringify(record(event.payload) ?? {}, null, 2)}</pre>
         </details>
