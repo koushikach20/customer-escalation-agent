@@ -16,15 +16,15 @@ This is the user-supplied Incedo requirements baseline. The [student-authored de
 
 “I was charged twice” can describe two settled payments or one failed attempt followed by a successful charge. A support agent needs the payment records, the applicable policy and an auditable decision before money moves. The resolver brings those checks into one review.
 
-| Stage | What the reviewer can inspect |
+| Stage | System Behaviour |
 |---|---|
-| Interpret | Natural-language intent, confidence and missing details. Some gaps stop processing before an enterprise lookup. |
-| Gather | Order, shipment, payment and refund-history reads as applicable. Hybrid policy search uses a verified order date when available to scope versions. |
-| Decide | Deterministic risk and eligibility safeguards constrain the structured draft. Mandatory risks and unsupported topics can trigger an internal handoff. A narrow authorization permits an automatic escalation ticket only. |
-| Verify | Policy citations and enterprise references accompany the recommendation. Deterministic checks and a grounding judge can reject a draft. Schema repair and redrafting have separate bounds. |
-| Authorize | A simulated support agent or manager can approve, reject or edit an eligible proposal within the review window. Edits require reverification. Expiry triggers escalation. |
-| Execute | The service records a durable decision, prepares keyed writes and checks receipts. The dependent email waits for confirmed refund success. An uncertain outcome requires reconciliation. |
-| Inspect | Ordered audit events distinguish preparation from confirmation. Provider retries and fallback are bounded. Recorded investigations show failures that may not occur during a walkthrough. |
+| Interpret | Identifies customer intent and missing information. |
+| Gather | Retrieves enterprise records and applicable policy clauses. |
+| Decide | Evaluates eligibility, risks and appropriate resolutions. |
+| Verify | Validates the proposed resolution against retrieved evidence. |
+| Authorize | Obtains human approval for sensitive actions. |
+| Execute | Performs authorized actions and confirms execution outcomes. |
+| Audit | Records workflow events, decisions, failures and recovery attempts. |
 
 ## System architecture
 
