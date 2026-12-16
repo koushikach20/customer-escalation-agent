@@ -35,6 +35,7 @@ class GeminiLLM(JSONProvider):
     """Generate JSON using the Gemini Developer API."""
 
     provider = "gemini"
+    response_format = "application/json"
 
     def __init__(
         self, settings: Settings, *, repair: bool = True, http_client: httpx.Client | None = None,

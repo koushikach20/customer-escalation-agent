@@ -6,9 +6,9 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from time import perf_counter
-from typing import Generic, Literal, Protocol, TypeVar
+from typing import Any, Generic, Literal, Protocol, TypeVar
 
 from pydantic import BaseModel, ValidationError
 
@@ -35,6 +35,19 @@ _attempt_observer: ContextVar[Callable[[LLMAttempt], None] | None] = ContextVar(
 )
 
 _schema_repair_enabled: ContextVar[bool] = ContextVar("llm_schema_repair_enabled", default=True)
+_generated_json_normalizer: ContextVar[Callable[[BaseModel], BaseModel] | None] = ContextVar(
+    "generated_json_normalizer", default=None,
+)
+
+
+@contextmanager
+def normalize_generated_json(normalizer: Callable[[BaseModel], BaseModel]) -> Iterator[None]:
+    """Apply application-owned fields to fresh validated output before caching."""
+    token = _generated_json_normalizer.set(normalizer)
+    try:
+        yield
+    finally:
+        _generated_json_normalizer.reset(token)
 
 
 @contextmanager
@@ -99,6 +112,8 @@ class LLMResult(LLMResponse, Generic[ModelT]):
 
     parsed: ModelT
     cache_key: str | None = None
+    cache_hit: bool = field(default=False, compare=False)
+    dispatched: bool = field(default=False, compare=False)
 
     @classmethod
     def validate(cls, response: LLMResponse, schema: type[ModelT]) -> "LLMResult[ModelT]":
@@ -121,6 +136,7 @@ class JSONProvider(ABC):
 
     provider: str
     model: str
+    response_format: str | None = None
 
     def __init__(self, settings: Settings, *, repair: bool = True) -> None:
         from core.llm.cache import DiskCache
@@ -129,33 +145,48 @@ class JSONProvider(ABC):
         self._repair = repair
 
     @abstractmethod
-    def _request(self, system: str, user: str, temperature: float) -> LLMResponse:
+    def _request(
+        self, system: str, user: str, temperature: float, *, native_format: dict[str, Any] | None = None,
+    ) -> LLMResponse:
         """Make a single provider request."""
+
+    def _native_format(self, schema: type[BaseModel], original: dict[str, Any]) -> dict[str, Any] | None:
+        return None
 
     def generate_json(
         self, system: str, user: str, schema: type[ModelT], temperature: float = 0
     ) -> LLMResult[ModelT]:
         """Request JSON and repair a validation failure at most once."""
-        schema_json = json.dumps(schema.model_json_schema(), sort_keys=True)
+        original = schema.model_json_schema()
+        schema_json = json.dumps(original, sort_keys=True)
+        purpose = "schema_repair" if "Repair the previous response" in system else "generate"
+        try:
+            native_format = self._native_format(schema, original)
+        except LLMUnsupportedFormat:
+            attempt = RequestTelemetry(routing=current_routing.get())
+            self._observe_usage(schema.__name__, purpose, attempt, error=LLMUnsupportedFormat.__name__)
+            raise
         key = None
         if self._cache is not None:
-            key = self._cache.key(self.provider, self.model, system, user, schema_json, temperature)
+            key = self._cache.key(
+                self.provider, self.model, system, user, schema_json, temperature,
+                native_format=json.dumps(native_format, sort_keys=True) if native_format else None,
+            )
             cached = self._cache.get(key, schema)
             if cached is not None:
-                self._observe_usage(schema.__name__, "cache", RequestTelemetry(routing=current_routing.get()), cached)
-                return replace(cached, cache_key=key)
+                self._observe_usage(schema.__name__, "cache", self._new_attempt(native_format), cached)
+                return replace(cached, cache_key=key, cache_hit=True)
 
         instructions = f"{system}\n\nReturn only a JSON object matching this schema:\n{schema_json}"
         started = perf_counter()
-        purpose = "schema_repair" if "Repair the previous response" in system else "generate"
-        response, result = self._timed_request(instructions, user, temperature, schema, purpose=purpose)
+        response, result = self._timed_request(instructions, user, temperature, schema, native_format, purpose=purpose)
         if isinstance(result, ValidationError):
             if not self._repair or not _schema_repair_enabled.get():
                 raise LLMInvalidOutput(response) from None
             details = result.json(include_input=False, include_context=False, include_url=False)
             repair = f"{instructions}\nYour previous output failed validation. Fix these errors:\n{details}"
             report_llm_attempt("schema_repair")
-            repaired, result = self._timed_request(repair, user, temperature, schema, purpose="schema_repair")
+            repaired, result = self._timed_request(repair, user, temperature, schema, native_format, purpose="schema_repair")
             if isinstance(result, ValidationError):
                 raise LLMInvalidOutput(repaired) from None
             response = replace(
@@ -165,22 +196,34 @@ class JSONProvider(ABC):
                 total_tokens=_sum_tokens(response.total_tokens, repaired.total_tokens),
             )
         response = replace(response, latency_ms=(perf_counter() - started) * 1000)
+        if (normalizer := _generated_json_normalizer.get()) is not None:
+            parsed = normalizer(result.parsed)
+            result = replace(result, parsed=parsed)
+            response = replace(response, raw_text=parsed.model_dump_json())
         if self._cache is not None:
             self._cache.put(key, response)
         return replace(result, **vars(response), cache_key=key)
 
+    def _new_attempt(self, native_format: dict[str, Any] | None) -> RequestTelemetry:
+        selected_format = native_format["type"] if native_format is not None else self.response_format
+        return RequestTelemetry(routing=current_routing.get(), response_format=selected_format)
+
     def _timed_request(
-        self, system: str, user: str, temperature: float, schema: type[ModelT], *, purpose: str = "generate",
+        self, system: str, user: str, temperature: float, schema: type[ModelT],
+        native_format: dict[str, Any] | None, *, purpose: str,
     ) -> tuple[LLMResponse, LLMResult[ModelT] | ValidationError]:
         started = perf_counter()
-        attempt = RequestTelemetry(routing=current_routing.get())
+        attempt = self._new_attempt(native_format)
         token = current_request.set(attempt)
         response = None
         category = None
         try:
-            response = self._request(system, user, temperature)
+            if native_format is None:
+                response = self._request(system, user, temperature)
+            else:
+                response = self._request(system, user, temperature, native_format=native_format)
             try:
-                return response, LLMResult.validate(response, schema)
+                return response, replace(LLMResult.validate(response, schema), dispatched=attempt.dispatched)
             except ValidationError as error:
                 category = LLMInvalidOutput.__name__
                 return response, error

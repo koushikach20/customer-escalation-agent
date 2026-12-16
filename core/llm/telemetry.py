@@ -70,6 +70,12 @@ class RequestTelemetry:
     rate_limit_cause: str | None = None
     cooldown_seconds: float | None = None
     routing: str = "primary"
+    response_format: str | None = None
+    provider_error_code: str | None = None
+    provider_error_type: str | None = None
+    provider_error_category: str | None = None
+    failed_generation_present: bool | None = None
+    provider_request_id: str | None = None
 
 
 current_request: ContextVar[RequestTelemetry | None] = ContextVar("provider_request", default=None)
@@ -91,6 +97,9 @@ class ObservedTransport(httpx.BaseTransport):
         if attempt is not None:
             attempt.http_status = response.status_code
             attempt.rate_limits = safe_limit_headers(response.headers)
+            request_id = response.headers.get("x-request-id", "")
+            if re.fullmatch(r"req_[a-zA-Z0-9]{8,64}", request_id):
+                attempt.provider_request_id = request_id
         return response
 
     def close(self) -> None:

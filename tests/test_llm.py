@@ -10,6 +10,7 @@ import httpx
 import pytest
 from groq import BadRequestError
 from pydantic import BaseModel
+from pydantic import Field
 
 from core.config import Settings
 from core.llm import gemini, groq_client
@@ -21,8 +22,11 @@ from core.llm.errors import (
     LLMRateLimited,
     LLMTimeout,
     LLMUnavailable,
+    LLMUnknownFailure,
+    LLMUnsupportedFormat,
 )
 from core.llm.fake import FakeLLM
+from core.llm.groq_schema import strict_response_format
 from core.llm.providers import open_providers
 from core.llm.router import FallbackLLM
 from core.llm.telemetry import RequestTelemetry
@@ -30,6 +34,9 @@ from evaluation.budget import LLMCallBudget, LLMCallLimitReached, active_budget
 from evaluation.guarded_transport import GuardedTransport, evaluation_adapters
 from service import main as service_main
 from tools import smoke_llm
+from agent.resolution import DraftResolution
+from core.contracts import VerifierReport
+from domain.refunds.contracts import ParsedIntent
 
 
 class Answer(BaseModel):
@@ -478,3 +485,128 @@ def test_gemini_quota_details(settings: Settings) -> None:
             adapter.generate_json("sys", "user", Answer)
     assert failure.value.cooldown == 45.5 and failure.value.cause == "quota_exhausted"
     assert "private-value" not in repr(observer.call_args)
+
+
+class NestedAnswer(BaseModel):
+    """Exercise definitions, arrays and nullable constrained values."""
+
+    answers: list[Answer]
+    amount: float | None = Field(default=None, ge=0)
+
+
+def test_groq_strict_schema_conversion() -> None:
+    """Close each model object without mutating the original contract schema."""
+    original = ParsedIntent.model_json_schema()
+    native = strict_response_format(ParsedIntent, original)["json_schema"]
+    schema = native["schema"]
+    assert native["strict"] is True and native["name"] == "ParsedIntent"
+    assert schema["additionalProperties"] is False
+    assert set(schema["properties"]) == set(schema["required"])
+    assert schema["properties"]["amount_claimed"]["anyOf"] == [{"minimum": 0, "type": "number"}, {"type": "null"}]
+    assert schema["properties"]["confidence"]["maximum"] == 1
+    assert schema["$defs"]["ReasonCode"]["enum"] == original["$defs"]["ReasonCode"]["enum"]
+    assert "default" not in schema["properties"]["amount_claimed"]
+    assert original == ParsedIntent.model_json_schema()
+    nested = strict_response_format(NestedAnswer, NestedAnswer.model_json_schema())["json_schema"]["schema"]
+    assert nested["properties"]["answers"]["items"] == {"$ref": "#/$defs/Answer"}
+    assert nested["$defs"]["Answer"]["required"] == ["count"]
+    assert nested["$defs"]["Answer"]["additionalProperties"] is False
+
+
+@pytest.mark.parametrize("schema,reason", [
+    (DraftResolution, "open dictionary"),
+    (VerifierReport, "unsupported keywords"),
+])
+def test_unsupported_production_schemas_are_rejected(schema: type[BaseModel], reason: str) -> None:
+    """Keep dynamic action args and unsupported date-time formats out of strict mode."""
+    with pytest.raises(LLMUnsupportedFormat, match=reason):
+        strict_response_format(schema, schema.model_json_schema())
+
+
+@pytest.mark.parametrize("mode", ["json_schema", "auto"])
+def test_groq_native_request_validation_and_cache(
+    monkeypatch: pytest.MonkeyPatch, settings: Settings, mode: str,
+) -> None:
+    """Keep local validation and separate strict results from older JSON Object Mode results."""
+    original = '{"request_type":"info","confidence":0.8}'
+    strict = '{"request_type":"info","confidence":0.9,"injection_suspected":true}'
+    adapter, request, _ = fake_sdk(monkeypatch, "groq", [original, BAD, strict])
+    cached = settings.model_copy(update={"llm_cache": True})
+    assert adapter(cached).generate_json("semantic instructions", "request", ParsedIntent).parsed.confidence == 0.8
+    assert request.call_args.kwargs["response_format"] == {"type": "json_object"}
+    native = cached.model_copy(update={"groq_response_format": mode})
+    observer = Mock()
+    with observe_provider_usage(observer):
+        result = adapter(native).generate_json("semantic instructions", "request", ParsedIntent)
+    assert result.parsed.injection_suspected and not result.cache_hit
+    first, repair = request.call_args_list[-2:]
+    assert first.kwargs["response_format"]["json_schema"]["strict"] is True
+    assert first.kwargs["response_format"] == repair.kwargs["response_format"]
+    assert [call.args[-1].response_format for call in observer.call_args_list] == ["json_schema"] * 2
+    assert "semantic instructions" in repair.kwargs["messages"][0]["content"]
+    assert repair.kwargs["messages"][1]["content"] == "request"
+    other_mode = "auto" if mode == "json_schema" else "json_schema"
+    reused = native.model_copy(update={"groq_response_format": other_mode})
+    with observe_provider_usage(observer):
+        hit = adapter(reused).generate_json("semantic instructions", "request", ParsedIntent)
+    assert hit.cache_hit and hit.cache_key == result.cache_key
+    assert observer.call_args.args[-1].response_format == "json_schema"
+    assert request.call_count == 3
+
+
+def test_explicit_strict_rejects_incompatible_schema_before_dispatch(
+    monkeypatch: pytest.MonkeyPatch, settings: Settings,
+) -> None:
+    """Surface known strict-schema incompatibility in explicit mode."""
+    adapter, request, _ = fake_sdk(monkeypatch, "groq", [])
+    strict = settings.model_copy(update={"groq_response_format": "json_schema"})
+    with pytest.raises(LLMUnsupportedFormat, match="open dictionary"):
+        adapter(strict).generate_json("system", "user", DraftResolution)
+    request.assert_not_called()
+
+
+def test_auto_does_not_mask_converter_errors(monkeypatch: pytest.MonkeyPatch, settings: Settings) -> None:
+    """Avoid silently using JSON Object Mode when the converter breaks."""
+    adapter, request, _ = fake_sdk(monkeypatch, "groq", [])
+    monkeypatch.setattr(groq_client, "strict_response_format", Mock(side_effect=RuntimeError("converter broke")))
+    auto = settings.model_copy(update={"groq_response_format": "auto"})
+    with pytest.raises(RuntimeError, match="converter broke"):
+        adapter(auto).generate_json("system", "user", ParsedIntent)
+    request.assert_not_called()
+
+
+@pytest.mark.parametrize("code,category,error_type", [
+    ("json_validate_failed", "invalid_generation", LLMInvalidOutput),
+    ("invalid_json_schema", "invalid_configuration", LLMInvalidConfiguration),
+    ("private-code", "unknown", LLMUnknownFailure),
+])
+def test_groq_error_metadata_is_allowlisted(
+    settings: Settings, code: str, category: str, error_type: type[Exception],
+) -> None:
+    """Budget each retryable schema repair and omit opaque provider content."""
+    def respond(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(400, headers={"x-request-id": "req_0123456789"}, json={
+            "error": {
+                "code": code, "type": "invalid_request_error", "message": "private-message",
+                "failed_generation": "private-generation",
+            },
+        })
+
+    settings = settings.model_copy(update={"llm_primary_provider": "groq", "llm_fallback_provider": "none"})
+    budget = LLMCallBudget(2)
+    token = active_budget.set(budget)
+    observer = Mock()
+    try:
+        with evaluation_adapters(settings, groq_upstream=httpx.MockTransport(respond)) as (adapter,):
+            with observe_provider_usage(observer), pytest.raises(error_type):
+                FallbackLLM(adapter, wait=Mock()).generate_json("system", "user", Answer)
+    finally:
+        active_budget.reset(token)
+    assert budget.calls == (2 if category == "invalid_generation" else 1)
+    attempt = observer.call_args.args[-1]
+    assert attempt.provider_error_code == (None if category == "unknown" else code)
+    assert attempt.provider_error_type == "invalid_request_error"
+    assert attempt.provider_error_category == category
+    assert attempt.failed_generation_present is True and attempt.http_status == 400
+    assert attempt.provider_request_id == "req_0123456789"
+    assert "private-" not in repr(observer.call_args_list)

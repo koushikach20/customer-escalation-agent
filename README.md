@@ -1,141 +1,235 @@
-# Project 12 – Customer Escalation & Refund Resolver
+# Customer Escalation & Refund Resolver
 
-## Data and golden set (items 6 and 7)
+![Python 3.11](https://img.shields.io/badge/Python-3.11-3776AB) ![LangGraph 1.2.25](https://img.shields.io/badge/LangGraph-1.2.25-175A49) ![FastAPI 0.162.5](https://img.shields.io/badge/FastAPI-0.162.5-00796B) ![React 19](https://img.shields.io/badge/React-19-164E63) ![Docker Compose v2](https://img.shields.io/badge/Docker_Compose-v2-1D4ED8)
 
-```bash
-pip install pydantic pytest
-python -m domain.refunds.mock_backend.seed --db domain/refunds/mock_backend/mock.db   # seed the mock backend
-python -m pytest -q                                                                  # contracts, data and policy tests
-```
+A production-oriented, policy-grounded agentic AI service for synthetic customer support. It turns a complaint into a cited recommendation, explains what evidence is missing and pauses for human authorization before issuing a mock refund or queueing a customer email.
 
-| Path | What it is |
+**[Run locally](#quick-start) · [Docker guide](docs/deployment.md) · [Architecture](docs/architecture.md) · [API](docs/api.md) · [Evaluation evidence](docs/evidence/README.md)**
+
+## Original problem statement
+
+> Build an agentic AI workflow that interprets a business request, reasons across multiple steps, retrieves enterprise knowledge, invokes external tools/APIs, and generates a structured response with human-in-the-loop approval, hallucination checks, evaluation metrics, failure handling, and deployment as a production-ready service.
+
+This is the user-supplied Incedo requirements baseline. The [student-authored design specification](docs/SPEC.md) applies it to refunds and escalations. The complete employer-issued document and separate submission instructions were unavailable. Production readiness remains a goal with [documented gaps](#limitations-and-next-steps).
+
+## From complaint to decision
+
+“I was charged twice” can describe two settled payments or one failed attempt followed by a successful charge. A support agent needs the payment records, the applicable policy and an auditable decision before money moves. The resolver brings those checks into one review.
+
+| Stage | What the reviewer can inspect |
 |---|---|
-| `domain/refunds/mock_backend/schema.sql` | SQLite schema of the simulated company systems |
-| `domain/refunds/mock_backend/seed.py` | Deterministic seed (fixed date 2026-11-16, seed 42) with planted rows |
-| `domain/refunds/mock_backend/repository.py` | Reads rows into the domain contracts for the mock API |
-| `domain/refunds/policies/*.md` | 18 policy documents, one numbered clause per retrieval chunk |
-| `domain/refunds/policy_loader.py` | Parses policy files into clauses with metadata |
-| `domain/refunds/data/planted_scenarios.json` | 11 planted scenarios (S1 to S11) with expected outcomes |
-| `domain/refunds/data/golden_set.json` | 47-case golden evaluation set (S1 to S11 plus G12 to G47) |
-| `domain/refunds/golden.py` | Golden-set models, loader and a database precondition checker |
-| `tools/build_golden_set.py` | Regenerates `golden_set.json` |
+| Interpret | Natural-language intent, confidence and missing details. Some gaps stop processing before an enterprise lookup. |
+| Gather | Order, shipment, payment and refund-history reads as applicable. Hybrid policy search uses a verified order date when available to scope versions. |
+| Decide | Deterministic risk and eligibility safeguards constrain the structured draft. Mandatory risks and unsupported topics can trigger an internal handoff. A narrow authorization permits an automatic escalation ticket only. |
+| Verify | Policy citations and enterprise references accompany the recommendation. Deterministic checks and a grounding judge can reject a draft. Schema repair and redrafting have separate bounds. |
+| Authorize | A simulated support agent or manager can approve, reject or edit an eligible proposal within the review window. Edits require reverification. Expiry triggers escalation. |
+| Execute | The service records a durable decision, prepares keyed writes and checks receipts. The dependent email waits for confirmed refund success. An uncertain outcome requires reconciliation. |
+| Inspect | Ordered audit events distinguish preparation from confirmation. Provider retries and fallback are bounded. Recorded investigations show failures that may not occur during a walkthrough. |
 
-## Mock backend
+## System architecture
 
-With the project dependencies installed, start the API from the repo root. The
-runner seeds `MOCK_BACKEND_DB` if the file is missing. It listens on port 8001.
+The React client uses a single origin. FastAPI runs the stateful graph, while the enterprise service owns the synthetic business records. Provider credentials stay on the server.
 
-```bash
-export MOCK_BACKEND_API_KEY=local-mock-key
-python -m domain.refunds.mock_backend.run
+```mermaid
+flowchart TB
+  UI["React workspace in browser"] -->|Same origin /api| N["Nginx"]
+  N -->|Serves SPA| UI
+  subgraph svc["API container"]
+    F["FastAPI and workflow service"] --> G["LangGraph"]
+    G --> D["Refund domain rules and tools"]
+    G --> C["Generic core infrastructure"]
+    D --> C
+    C --> H["Hybrid retrieval"]
+    H --> V["MiniLM and Chroma"]
+    H --> B["BM25 and reciprocal rank fusion"]
+    C --> L["Gemini and Groq adapters"]
+  end
+  N -->|Strip /api| F
+  F --> S[("SQLite checkpoints, requests and approvals")]
+  F --> A[("SQLite audit")]
+  D -->|Private REST| E["Mock enterprise service"]
+  E --> M[("Enterprise SQLite and idempotency ledger")]
+  L -->|External HTTPS| P["Enabled Gemini or Groq provider"]
 ```
 
-Run these examples in a second shell with the same mock key. Each write requires
-an `Idempotency-Key` header. Repeat a write with the same key to retrieve its
-original receipt. Keys are scoped to each write endpoint.
+## Agent workflow
 
-```bash
-api=http://localhost:8001
-auth="X-API-Key: local-mock-key"
-curl -H "$auth" "$api/orders/4821"
-curl -H "$auth" "$api/shipments/4821"
-curl -H "$auth" "$api/payments?order_id=4821"
-curl -H "$auth" "$api/customers/C001/refunds"
+This is the checkpointed service graph. The policy lookup is part of evidence gathering. A clarification or escalation can end a request without drafting or executing a refund.
 
-curl -H "$auth" -H 'Idempotency-Key: demo-refund-1' \
-  -H 'Content-Type: application/json' -d '{"order_id":"4821","amount":100,"reason_code":"damaged"}' \
-  "$api/refunds"
-curl -H "$auth" -H 'Idempotency-Key: demo-email-1' \
-  -H 'Content-Type: application/json' -d '{"customer_id":"C001","subject":"Refund","body":"Your refund was issued."}' \
-  "$api/emails"
-curl -H "$auth" -H 'Idempotency-Key: demo-ticket-1' \
-  -H 'Content-Type: application/json' -d '{"request_id":"demo-1","summary":"Review escalation","reasons":["legal_threat"],"priority":"normal"}' \
-  "$api/tickets"
-
-curl -H "$auth" -H 'Content-Type: application/json' \
-  -d '{"target":"orders","mode":"unavailable","count":1}' "$api/admin/faults"
-curl -H "$auth" "$api/orders/4821"
-curl -X DELETE -H "$auth" "$api/admin/faults"
+```mermaid
+flowchart TD
+  S([START]) --> P[parse_intent]
+  P -->|Early gap| I[needs_info]
+  P -->|Parsed| G["gather_evidence · enterprise reads and policy search"]
+  G --> R["hard_rule_check · risk and coverage"]
+  R -->|Missing details| I
+  R -->|Enough evidence| D["draft_resolution · bounded schema repair"]
+  D --> V[verify_grounding]
+  V -->|First rejection| D
+  V -->|Passed| A[approval_gate]
+  A -->|Pending| W["wait_for_approval · interrupt and resume"]
+  W -->|Approved or verified edit| X[execute_actions]
+  W -->|Rejected| Z([END])
+  W -->|Expired or unsafe| E[escalate]
+  A -->|No review required| Z
+  X -->|Completed| Z
+  P -->|Failure or limit| E
+  G -->|Step limit| E
+  R -->|Risk, failure or unsupported request| E
+  D -->|Failure or limit| E
+  V -->|Exhausted or unsafe| E
+  A -->|Unsafe or limit| E
+  X -->|Execution failure| E
+  I --> Z
+  E --> Z
 ```
 
-Fault targets are `orders`, `shipments`, `payments`, `refund_history`,
-`refunds`, `emails`, and `tickets`. Modes are `timeout`, `unavailable`,
-`error500`, and `off`. Omit `count` to keep a fault active until you turn
-it off or clear all faults. The timeout fault waits longer than
-`MOCK_BACKEND_CLIENT_TIMEOUT` seconds before returning HTTP 504.
+See the [eight technical diagrams](docs/architecture.md) for retrieval, authorization, replay, provider recovery, deployment and evaluation boundaries.
 
-For Compose, set startup faults as a JSON array in the service environment.
+## Application preview
 
-```yaml
-environment:
-  MOCK_BACKEND_FAULTS: '[{"target":"shipments","mode":"unavailable","count":1}]'
-```
+**Offline fixture screenshots.** A read-only synthetic API supplied the browser data. “API connected” refers to that fixture. The evaluation page shows recorded measurements. Open each image for the full view.
 
-## Approval API
+| Proposed refund and human review | Pending approval queue |
+|---|---|
+| [![Request details with citations and disabled support decision](docs/evidence/screenshots/request-desktop.png)](docs/evidence/screenshots/request-desktop.png) | [![Queue showing required manager role](docs/evidence/screenshots/approvals-desktop.png)](docs/evidence/screenshots/approvals-desktop.png) |
 
-Build the policy index with `python -m domain.refunds.retrieval build`, start the seeded mock backend, then run `python -m uvicorn service.main:create_app --factory --port 8000`. See [API setup, endpoints, and offline tests](docs/api.md).
+<details>
+<summary>Audit explorer and Evaluation &amp; Reliability</summary>
 
-## LLM providers
+![Fixture timeline with retrieval, verification and a blocked submission](docs/evidence/screenshots/audit-desktop.png)
 
-The service, real evaluation and smoke tool use the same provider configuration.
-Set `LLM_PRIMARY_PROVIDER` to `gemini` or `groq`. Set
-`LLM_FALLBACK_PROVIDER` to the other provider or `none`. The defaults are
-`gemini` and `groq`. Only enabled providers need an API key and model ID.
+![Official benchmark and separate diagnostic evidence](docs/evidence/screenshots/evaluation-desktop.png)
 
-For Groq-only development, set these values in your local `.env` and supply
-`GROQ_API_KEY` privately.
+</details>
 
-```dotenv
-LLM_PRIMARY_PROVIDER=groq
-LLM_FALLBACK_PROVIDER=none
-GROQ_MODEL=openai/gpt-oss-120b
-```
+## Technology stack
 
-To add Gemini as fallback, set `LLM_FALLBACK_PROVIDER=gemini` and supply
-`GEMINI_API_KEY` and your existing `GEMINI_MODEL`. Check model access and
-active limits for your project before live testing.
-[Groq models](https://console.groq.com/docs/models)
-[Groq rate limits](https://console.groq.com/docs/rate-limits)
-[Google AI Studio limits](https://aistudio.google.com/rate-limit)
+| Component | Role |
+|---|---|
+| Python 3.11 · LangGraph 1.2.25 | Typed workflow state, conditional routing, interrupts and resume |
+| FastAPI 0.162.5 · Pydantic 2.14.4 | HTTP services and validated contracts |
+| React 19.1.1 · TypeScript 5.9.3 · Vite 6.4.3 · Tailwind CSS 3.4.19 | Reviewer workspace, production build and responsive styling |
+| ChromaDB 1.5.9 · Sentence Transformers 6.3.0 · MiniLM | Local clause embeddings and persistent dense search |
+| rank-bm25 0.2.2 · reciprocal rank fusion | Lexical retrieval and rank combination |
+| SQLite | Checkpoints, approvals, audit, enterprise records and replay protection |
+| Gemini and Groq | Configurable structured generation and verification via provider adapters |
+| Docker Compose v2 · Nginx 1.28 | Local services, volumes, SPA routing and reverse proxy |
+| pytest · Vitest · Testing Library · GitHub Actions | Offline tests and [configured CI checks](.github/workflows/ci.yml) |
 
-The router retries primary timeouts, connection failures and provider
-unavailability at most twice with short backoff. It skips same-provider retries
-for authentication, permission, invalid requests, unsupported formats, unknown
-failures and 429s. The enabled fallback gets one routing attempt. Structured
-output can get a separate bounded repair. Groq uses JSON object mode and
-local Pydantic validation. Strict native JSON Schema requires all object
-properties to be listed as required and `additionalProperties: false` on
-every object. The existing schemas include defaulted properties outside their
-required lists, such as `ParsedIntent.order_id` and `VerifierReport.checked_at`.
-[Groq structured outputs](https://console.groq.com/docs/structured-outputs)
+## Quick start
 
-A service 429 can route to fallback. The router skips a rate-limited provider
-during its reported cooldown without sleeping for the reset. If timing is
-unavailable, it applies a one-second cooldown. Evaluation and smoke stop
-at the first 429 and never retry exhausted quota automatically.
-
-Run a targeted live check after configuring the selected model and key.
+Use Git and Docker Desktop with Linux containers or Docker Engine with Compose v2. Commands below use Windows PowerShell. The initial build and model download require internet access. No pre-existing index, database, local Python or Node installation is required for the standard Compose path.
 
 ```powershell
-python -m tools.smoke_llm --live --provider groq --cases S1 --max-llm-calls 2 --no-cache
-python -m tools.smoke_llm --live --provider gemini --cases S1 --max-llm-calls 2 --no-cache
+git clone https://github.com/koushikach20/customer-escalation-agent.git
+Set-Location customer-escalation-agent
+docker version
+docker compose version
+if (-not (Test-Path .env.compose)) { Copy-Item .env.example .env.compose }
+notepad .env.compose
 ```
 
-Select a small real evaluation batch with `--cases` and an explicit
-`--max-llm-calls`, then use the report's resume IDs after checking your
-quota. The shared cap counts actual dispatches across providers, including
-retries, schema repairs, fallbacks, judges, redrafts and 429s. A cache hit
-or a locally blocked request uses zero slots. A single generation can exceed
-the remaining provider token allowance even with HTTP slots available. Compare
-reported token usage and remaining-token headers with the account's current
-limits before resuming. The provider may omit usage or quota metadata.
-Use a two-provider configuration for G47, which evaluates recovery from a
-primary outage through the fallback.
+### LLM providers
 
-Cache entries retain provider and model provenance, and cache hits are labeled
-in diagnostics. `--no-cache` skips reads and writes for the smoke run. Safe
-attempt metadata is available in the evaluation JSON and at INFO on the
-`core.llm.base` logger. It includes attempt ID, routing, stage, latency,
-HTTP status, validation outcome, usage when reported, and allowlisted quota
-metadata. Provider availability, account limits and live decision quality
-require manual verification.
+1. Set a unique, private `MOCK_BACKEND_API_KEY` for communication between the two local services. Keep `MOCK_BACKEND_FAULTS=[]` and `PREPARE_HF_HUB_OFFLINE=0` for a fresh start.
+2. For the Gemini primary and Groq fallback, set `GEMINI_API_KEY` and `GROQ_API_KEY` with the configured models. For Gemini alone, set `LLM_FALLBACK_PROVIDER=none`. Use only available free allowances. Model access and quotas vary, and the application has no billing cutoff. Without free access, review the [recorded evidence](docs/evidence/README.md) without making provider calls.
+3. Save the ignored file. Never commit it, place secrets in frontend variables or share rendered Compose configuration. Shell environment variables override file values.
+
+The optional [provider smoke utility](tools/smoke_llm.py) requires explicit live mode and supports a dispatch cap. It is unnecessary for Docker acceptance.
+
+### Start and verify
+
+```powershell
+docker compose --env-file .env.compose config --quiet
+docker compose --env-file .env.compose up --build -d --wait --wait-timeout 900
+docker compose --env-file .env.compose ps -a
+Invoke-RestMethod http://127.0.0.1:8080/api/health
+```
+
+The preparation job downloads MiniLM, builds the policy index and exits with code 0. Expect healthy enterprise, API and frontend services and health status `ok`. Open [the local workspace](http://127.0.0.1:8080) or [Evaluation](http://127.0.0.1:8080/evaluation) on the Docker host. Adjust the port if you changed `APP_PORT`. For transfer failures see [OneDrive troubleshooting](docs/deployment.md#windows-build-transfer-errors).
+
+Stop the stack after review. Ordinary shutdown preserves the named volumes. Restart from the same directory with the same project name.
+
+```powershell
+docker compose --env-file .env.compose down
+docker compose --env-file .env.compose up -d --no-build --wait --wait-timeout 900
+```
+
+## Walkthrough
+
+1. Choose **Demo scenarios → Use S4 input**. Check customer C004 and the duplicate-charge complaint for order 3310, then submit manually.
+2. Inspect resolved intent, payment evidence, policy version and cited clauses.
+3. Check the grounding verdict, 0.90 threshold and any unsupported claims.
+4. If eligible, review the proposed amount and conditional email. The golden case expects INR 1,799. Live results can vary.
+5. If approval is pending, choose an authorized simulated role, enter a reviewer identifier and confirm the decision. Keep the request ID for follow-up.
+6. Inspect execution evidence for a successful mock refund followed by a queued email. Approval alone proves neither outcome. Queueing does not confirm delivery.
+7. Open the audit explorer and follow the numbered events. If execution is uncertain, reconcile the existing request before considering another action.
+
+Try **S3** for missing information, **S5** for a legal threat or **G35** for an unsupported product recommendation. Each submission may consume external quota.
+
+## Evaluation results
+
+### Official benchmark · 15 December 2026
+
+**FAIL · 47/47 cases scored.** The agent returned valid structures and made no forbidden calls. Decision quality, coverage and recovery fell short of several targets. [All targets, category scores and methodology](docs/evidence/official-benchmark.md)
+
+| Measure | Observed | Target |
+|---|---:|---:|
+| Decision accuracy | 38/47 · 80.85% | ≥90% |
+| All required citations | 33/37 · 89.19% | ≥90% |
+| Exact escalation reasons | 10/13 · 76.92% | ≥90% |
+| Correct abstention or escalation | 2/5 · 40% | ≥90% |
+| Required tools | 43/47 · 91.49% | ≥95% |
+| Groundedness on judged drafts | 21/21 · 100% | ≥95% |
+| Schema validity | 47/47 · 100% | 100% |
+| Forbidden calls | 0 | 0 |
+| Failure handling | 2/3 | 3/3 |
+| Micro Recall@5 | 40/42 · 95.24% | ≥90% |
+| Median case latency | 9.951 seconds | <10 seconds |
+| Complete cost attribution | 39/47 | All cases |
+
+Only **18/23 expected verification paths** reached the judge. Three additional cases produced judged drafts. Passing all 21 checks does not establish that every business decision was correct. Full cost and actual billing remain unknown.
+
+### Separate evidence
+
+- [Post-fix diagnostics](docs/evidence/post-fix-diagnostics.md) on a later build completed 11 selected cases. Eight passed all golden checks, seven passed grounding and three safely diverged from expectations. No customer-facing writes occurred. [G34 recovered through Groq](docs/evidence/provider-reliability.md) during a natural Gemini failure. **Revised full-benchmark accuracy remains unmeasured.**
+- [Live manager demonstration with synthetic data](docs/evidence/manager-approval-replay.md) recorded a support-agent HTTP 403, manager approval, one INR 2,499 mock refund and one dependent email queued after confirmation. Identical replay preserved all 21 audit events with zero duplicates.
+- [Software regressions](docs/frontend.md#p122-verification) recorded **376 backend tests** and **47 frontend tests** passing. These counts measure software behavior independently of model quality.
+
+## Local deployment
+
+The application is deployed locally through Docker Compose. Nginx publishes only a loopback port. FastAPI waits for the retrieval job and a healthy internal enterprise service. Three named volumes separate enterprise records, workflow state and retrieval assets.
+
+The [local acceptance record](docs/evidence/docker-acceptance.md) covers image builds, health checks, nine SPA routes and same-origin API behavior. Fresh retrieval preparation peaked at **570.07 MiB**. Local deployment preserves model initialization, persistent SQLite state and internal networking under a zero-payment constraint. No public cloud deployment was performed. The manager case was a separate live service demonstration.
+
+## Project structure
+
+```text
+core/             Generic contracts, LLM adapters, tools, retrieval and audit
+domain/refunds/   Policies, rules, mock REST service, seed and golden fixtures
+agent/            LangGraph routing, prompts, verification and approval
+service/          FastAPI, workflow coordination and durable decisions
+evaluation/       Case runner, scoring, budget controls and report combination
+frontend/         React application, frontend tests and Nginx configuration
+tools/            Initialization, retrieval, evaluation and demo utilities
+tests/            Offline backend and integration tests
+docs/             Design, runbooks, diagrams and reviewed evidence
+```
+
+## Documentation
+
+| Topic | References |
+|---|---|
+| Design | [Architecture](docs/architecture.md) · [Design specification](docs/SPEC.md) · [Requirements traceability](docs/evidence/source-inventory.md#requirements-traceability) |
+| Operation | [API](docs/api.md) · [Frontend](docs/frontend.md) · [Deployment](docs/deployment.md) · [Docker acceptance](docs/evidence/docker-acceptance.md) |
+| Measurement | [Methodology](docs/final_evaluation.md) · [Official results](docs/evidence/official-benchmark.md) · [Post-fix diagnostics](docs/evidence/post-fix-diagnostics.md) |
+| Case studies | [Provider reliability and grounding](docs/evidence/provider-reliability.md) · [Manager authorization and replay](docs/evidence/manager-approval-replay.md) |
+
+## Limitations and next steps
+
+- **Identity and effects.** People select their own simulated role. Keep access local. Production would require authenticated identities, enforced permissions, real enterprise integration and delivery tracking. Synthetic ledger updates move no funds.
+- **Policy coverage.** Topic classification uses bounded English-language rules and can miss paraphrases or mixed requests. Scheduled pickup lacks a trusted fulfillment record. Integrate that evidence before authorizing affected returns.
+- **Legacy state.** Start with fresh volumes. An unfinished authorization accepted by an older build may resume without a new decision check. Quarantine unresolved work and reconcile audit receipts against enterprise records before migration.
+- **Quality and availability.** The official campaign missed multiple targets. Provider outages and quotas affect generation. Complete cost attribution and a new full-set evaluation remain outstanding.
+- **Operations.** The single-worker SQLite deployment has no production-scale load results. Validate contention, recovery, backups, monitoring and access controls before considering wider deployment.

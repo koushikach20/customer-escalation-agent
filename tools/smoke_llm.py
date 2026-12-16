@@ -33,6 +33,9 @@ def _print_usage(
         f"input_tokens={response.input_tokens if response else None} "
         f"output_tokens={response.output_tokens if response else None} outcome={outcome} "
         f"rate_limits={attempt.rate_limits} rate_limit_cause={attempt.rate_limit_cause}"
+        f" response_format={attempt.response_format} provider_error_code={attempt.provider_error_code}"
+        f" provider_error_type={attempt.provider_error_type} provider_error_category={attempt.provider_error_category}"
+        f" failed_generation_present={attempt.failed_generation_present} provider_request_id={attempt.provider_request_id}"
     )
 
 

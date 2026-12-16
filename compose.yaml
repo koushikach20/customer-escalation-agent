@@ -1,0 +1,102 @@
+x-backend: &backend
+  image: customer-escalation-backend:local
+  pull_policy: never
+  init: true
+
+x-retrieval-env: &retrieval-env
+  CHROMA_DIR: /data/retrieval/state/chroma
+  HF_HOME: /data/retrieval/state/huggingface
+  HF_HUB_DISABLE_TELEMETRY: "1"
+  ANONYMIZED_TELEMETRY: "false"
+  EMBEDDING_MODEL: ${EMBEDDING_MODEL:-sentence-transformers/all-MiniLM-L6-v2}
+
+services:
+  prepare-retrieval:
+    <<: *backend
+    build: .
+    command: [python, -m, tools.container_startup, retrieval]
+    environment:
+      <<: *retrieval-env
+      HF_HUB_OFFLINE: ${PREPARE_HF_HUB_OFFLINE:-0}
+    volumes:
+      - retrieval:/data/retrieval
+
+  enterprise:
+    <<: *backend
+    networks: [enterprise]
+    command: [python, -m, tools.container_startup, enterprise]
+    environment:
+      MOCK_BACKEND_DB: /data/enterprise/state/mock.db
+      MOCK_BACKEND_API_KEY: ${MOCK_BACKEND_API_KEY:-}
+      MOCK_BACKEND_FAULTS: ${MOCK_BACKEND_FAULTS:-[]}
+    volumes:
+      - enterprise:/data/enterprise
+    healthcheck:
+      test: [CMD, python, -m, tools.container_startup, enterprise-health]
+      interval: 10s
+      timeout: 5s
+      start_period: 45s
+      retries: 5
+    restart: "on-failure:3"
+
+  api:
+    <<: *backend
+    networks: [default, enterprise]
+    depends_on:
+      enterprise:
+        condition: service_healthy
+      prepare-retrieval:
+        condition: service_completed_successfully
+    environment:
+      <<: *retrieval-env
+      HF_HUB_OFFLINE: "1"
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.5-flash-lite}
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      GROQ_MODEL: ${GROQ_MODEL:-openai/gpt-oss-120b}
+      GROQ_RESPONSE_FORMAT: ${GROQ_RESPONSE_FORMAT:-auto}
+      LLM_PRIMARY_PROVIDER: ${LLM_PRIMARY_PROVIDER:-gemini}
+      LLM_FALLBACK_PROVIDER: ${LLM_FALLBACK_PROVIDER:-groq}
+      MOCK_BACKEND_URL: http://enterprise:8001
+      MOCK_BACKEND_API_KEY: ${MOCK_BACKEND_API_KEY:-}
+      MOCK_BACKEND_CLIENT_TIMEOUT: ${MOCK_BACKEND_CLIENT_TIMEOUT:-5}
+      LLM_CACHE: ${LLM_CACHE:-true}
+      LLM_CACHE_DIR: /data/api/state/llm
+      CORS_ORIGINS: ${CORS_ORIGINS:-}
+      CHECKPOINT_DB: /data/api/state/checkpoints.db
+      AUDIT_DB: /data/api/state/audit.db
+      EVAL_RETRIEVAL_WARMUP_TIMEOUT_SECONDS: ${EVAL_RETRIEVAL_WARMUP_TIMEOUT_SECONDS:-120}
+    volumes:
+      - api:/data/api
+      - retrieval:/data/retrieval
+    healthcheck:
+      test: [CMD, python, -c, "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/health', timeout=3).close()"]
+      interval: 10s
+      timeout: 5s
+      start_period: 3m
+      retries: 12
+    stop_grace_period: 45s
+    restart: "on-failure:3"
+
+  frontend:
+    build: ./frontend
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${APP_PORT:-8080}:8080"
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, "http://127.0.0.1:8080/api/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+networks:
+  enterprise:
+    internal: true
+
+volumes:
+  enterprise:
+  api:
+  retrieval:

@@ -274,7 +274,7 @@ Rules built into the schema, so a bad answer fails validation instead of reachin
 
 | Layer | Choice | Notes |
 | --- | --- | --- |
-| LLM providers | Gemini and Groq | Defaults to Gemini primary and Groq fallback. Groq-only with GPT-OSS 120B is the recommended development configuration. Set model IDs in the environment and check access and quotas in each provider's console. With the Gemini free tier, use only synthetic data. |
+| LLM providers | Gemini and Groq | Defaults to Gemini primary and Groq fallback. R3 recommends Gemini 3.5 Flash-Lite as primary and Groq GPT-OSS 120B as fallback. Set model IDs in the environment and check account access and limits. With the Gemini free tier, use only synthetic data. |
 | Model wrapper | One interface over both providers | Cache responses during development to save quota |
 | Orchestration | LangGraph | SQLite checkpointer so approval pauses survive a restart |
 | Retrieval | ChromaDB, all-MiniLM-L6-v2, BM25 | Short chunks by policy section; hybrid keyword plus semantic search; index built ahead of time; if torch does not fit the Render 512 MB limit, query embedding may move to an ONNX build of the same model |

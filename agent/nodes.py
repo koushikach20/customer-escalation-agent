@@ -24,6 +24,11 @@ from domain.refunds.contracts import (
 )
 
 from domain.refunds.risk_policy import ApproverRole, required_approver
+from domain.refunds.coverage import unsupported_information
+from domain.refunds.information import (
+    canonical_fields, denial_fields, effective_missing_fields, missing_order_details,
+    resolve_refund_fields, subscription_fields,
+)
 from domain.refunds.search_context import SearchEvidence, evidence_query, focused_policy_query, transition_clause
 
 from agent.prompts import load_parse_prompt
@@ -53,6 +58,8 @@ class GraphDeps:
     approval_record: Callable[[str], dict[str, str] | None] | None = None
     scoped_retriever: Callable[[str, int, date | None], Awaitable[SearchPolicyOut]] | None = None
     focused_retriever: Callable[[str, int, date | None, str], Awaitable[SearchPolicyOut]] | None = None
+    record_retrieval: Callable[[dict[str, Any]], None] | None = None
+    record_verification: Callable[[dict[str, Any]], None] | None = None
 
 
 def _audit(
@@ -95,6 +102,7 @@ def parse_intent(state: AgentState, deps: GraphDeps) -> AgentState:
                 **state.get("provider_fallback_attempts", {}), "parse_intent": attempts["fallback"],
             }
 
+    state["raw_parsed_intent"] = result.parsed
     data = result.parsed.model_dump()
     if request.customer_id and request.customer_id.strip().lstrip("#").strip():
         data["customer_id"] = request.customer_id
@@ -102,31 +110,23 @@ def parse_intent(state: AgentState, deps: GraphDeps) -> AgentState:
     intent = ParsedIntent.model_validate(data)
     state["parsed_intent"] = intent
     state["early_needs_info"] = False
-    state["missing_info"] = list(dict.fromkeys(intent.missing_fields))
-    if intent.reason_code is ReasonCode.SUBSCRIPTION_CANCEL and not intent.order_id:
-        # Subscription policy can use a renewal date without a store order.
-        state["missing_info"] = [field for field in state["missing_info"] if field != "order_id"]
+    state["missing_info"] = effective_missing_fields(intent)
+    if (intent.request_type == RequestType.REFUND and intent.reason_code is ReasonCode.SUBSCRIPTION_CANCEL
+            and not intent.order_id):
+        state["missing_info"] = subscription_fields(state["missing_info"], request.text, deps.now().date())
     if intent.request_type in {RequestType.REFUND, RequestType.REPLACEMENT}:
         if intent.reason_code is ReasonCode.UNKNOWN and "reason" not in state["missing_info"]:
             state["missing_info"].append("reason")
-    if _missing_order_details(state):
+    if missing_order_details(intent, state["missing_info"]):
         reasons = deps.hard_escalation_reasons(intent, None, deps.now(), intent.amount_claimed)
         _add_reasons(state, *reasons)
         state["early_needs_info"] = not reasons
+        if not reasons:
+            # Ask for lookup details first. The amount can be assessed after evidence reads.
+            state["missing_info"] = [field for field in state["missing_info"] if field != "amount_claimed"]
     _audit(state, AuditEventType.INTENT_PARSED, node="parse_intent", provider=result.provider,
            confidence=intent.confidence)
     return state
-
-
-def _missing_order_details(state: AgentState) -> bool:
-    intent = state["parsed_intent"]
-    missing = set(state["missing_info"])
-    return (
-        intent.request_type in {RequestType.REFUND, RequestType.REPLACEMENT}
-        and not intent.order_id and not intent.customer_id
-        and intent.reason_code is not ReasonCode.SUBSCRIPTION_CANCEL
-        and "order_id" in missing and missing <= {"order_id", "reason"}
-    )
 
 
 def _checked_tool(name: str, tool: ToolCallable) -> ToolCallable:
@@ -199,6 +199,11 @@ async def _run_read(
     search_attempts = 0
 
     async def search_policy(query: str, top_k: int) -> dict[str, Any]:
+        if deps.record_retrieval is not None:
+            deps.record_retrieval({
+                "query": query, "focused_query": focus if deps.focused_retriever is not None else None,
+                "verified_order_date": placed_on.isoformat() if placed_on else None, "top_k": top_k,
+            })
         nonlocal search_attempts
         search_attempts += 1
         retry_empty = search_attempts <= spec.max_retries
@@ -286,6 +291,11 @@ async def gather_evidence(state: AgentState, deps: GraphDeps) -> AgentState:
         shipment = None
     if verified_order and verified_order.order_id != intent.order_id:
         verified_order = None
+    if verified_order is not None:
+        state["missing_info"] = resolve_refund_fields(
+            intent, state["missing_info"], verified_order, payments, state.get("refund_history"),
+            request_text=state["request"].text,
+        )
     now = deps.now()
     amount = verified_order.total_amount if verified_order and intent.request_type in {
         RequestType.REFUND, RequestType.REPLACEMENT,
@@ -299,6 +309,11 @@ async def gather_evidence(state: AgentState, deps: GraphDeps) -> AgentState:
     )
     if policy.ok:
         state["policy_hits"] = SearchPolicyOut.model_validate(policy.data).hits
+        if verified_order is not None:
+            state["missing_info"] = denial_fields(
+                intent, state["missing_info"], verified_order, payments, state.get("refund_history"),
+                applicable_policy_hits(state), state["request"].text,
+            )
     else:
         _add_reasons(state, EscalationReason.TOOL_FAILURE)
     _audit(state, AuditEventType.POLICY_RETRIEVED, node="gather_evidence", call_id=policy.call_id,
@@ -322,6 +337,13 @@ def hard_rule_check(state: AgentState, deps: GraphDeps) -> AgentState:
     applicable_hits = applicable_policy_hits(state)
     if reasons:
         _audit(state, AuditEventType.ESCALATED, node="hard_rule_check", reasons=reasons)
+    elif not state.get("escalation_reasons") and unsupported_information(
+        intent, state["request"].text, applicable_hits,
+    ):
+        state["missing_info"] = []
+        _add_reasons(state, EscalationReason.POLICY_SILENT)
+        _audit(state, AuditEventType.ESCALATED, node="hard_rule_check",
+               reason=EscalationReason.POLICY_SILENT.value, retrieved_hits=len(applicable_hits))
     elif (not state.get("escalation_reasons") and not state.get("missing_info")
           and not any(not transition_clause(hit.doc_id, hit.section) for hit in applicable_hits)):
         _add_reasons(state, EscalationReason.POLICY_SILENT)
@@ -420,7 +442,7 @@ def complete(state: AgentState, decision: Decision, reasoning: str) -> AgentStat
         confidence=intent.confidence if intent else 0,
         requires_approval=False,
         escalation_reasons=state.get("escalation_reasons", []),
-        missing_info=state.get("missing_info", []) if decision == Decision.NEEDS_INFO else [],
+        missing_info=canonical_fields(state.get("missing_info", [])) if decision == Decision.NEEDS_INFO else [],
     )
     _audit(state, AuditEventType.RESPONSE_RETURNED, node="needs_info" if decision == Decision.NEEDS_INFO
            else "escalate", decision=decision.value)
@@ -458,8 +480,18 @@ def draft_resolution(state: AgentState, deps: GraphDeps) -> AgentState:
 def verify_grounding(state: AgentState, deps: GraphDeps) -> AgentState:
     """Verify the draft and allow one redraft before escalating."""
     state = state.copy()
+    diagnostic = None
+    if deps.record_verification is not None:
+        draft = state["resolution"]
+        diagnostic = {
+            "redraft": state.get("redraft", False), "approver": state.get("approver"),
+            "draft": draft.model_dump(
+                mode="json", include={"decision", "amount", "currency", "requires_approval", "policy_citations"},
+            ) | {"proposed_tools": [action.tool for action in draft.proposed_actions]},
+        }
+        deps.record_verification(diagnostic)
     try:
-        report, key, provider = check_grounding(state, deps.judge or deps.llm, deps.now())
+        report, key, provider = check_grounding(state, deps.judge or deps.llm, deps.now(), diagnostic=diagnostic)
     except (LLMInvalidOutput, LLMUnavailable) as error:
         report = VerifierReport(passed=False, groundedness_score=0,
                                 unsupported_claims=["Groundedness judge failed."])
@@ -470,6 +502,9 @@ def verify_grounding(state: AgentState, deps: GraphDeps) -> AgentState:
     state["verification_reached"] = True
     state["verifier"] = report
     state["verifier_cache_key"] = key
+    if diagnostic is not None:
+        diagnostic["verifier"] = report.model_dump(mode="json")
+        diagnostic["provider"] = provider
     _audit(state, AuditEventType.VERIFIER_RESULT, node="verify_grounding",
            passed=report.passed, score=report.groundedness_score, provider=provider,
            unsupported_claim_count=len(report.unsupported_claims))
@@ -493,7 +528,8 @@ async def execute_actions(state: AgentState, deps: GraphDeps) -> AgentState:
     resolution = state["resolution"]
     payload = deps.approval_record(approval.request_id) if deps.approval_record else None
     if (
-        approval.status not in {ApprovalStatus.APPROVED, ApprovalStatus.EDITED}
+        resolution.decision != Decision.ELIGIBLE
+        or approval.status not in {ApprovalStatus.APPROVED, ApprovalStatus.EDITED}
         or not state["verifier"].passed or payload is None
         or payload.get("resolution") != resolution.model_dump_json()
         or approval.request_id != state["request"].request_id

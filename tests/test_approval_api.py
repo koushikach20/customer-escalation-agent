@@ -97,6 +97,39 @@ def trace(client: TestClient) -> list[dict[str, Any]]:
     return result.json()
 
 
+def test_verified_messages_match_approved_dispatch(scenario: Scenario) -> None:
+    """Discard invented model claims before judging and preserve the bound payload."""
+    draft = json.loads(DRAFT)
+    draft["customer_message_draft"] = "Already initiated and paid."
+    draft["proposed_actions"][1]["args"].update(
+        subject="Refund issued", body="Pending approval. Original payment method in 5 days.",
+    )
+    scenario.deps = replace(scenario.deps, llm=FakeLLM([INTENT, json.dumps(draft)]))
+    with scenario.client() as client:
+        resolution = submit(client)["resolution"]
+        judged = json.loads(scenario.deps.judge.calls[0][1])["resolution"]
+        preview = resolution["customer_message_draft"]
+        assert preview == judged["customer_message_draft"]
+        assert "2,499" in preview and "approval" in preview
+        email = resolution["proposed_actions"][1]["args"]
+        assert judged["proposed_actions"][1]["args"] == {
+            key: value for key, value in email.items() if key != "idempotency_key"
+        }
+        copy = (preview + email["subject"] + email["body"]).lower()
+        assert all(term not in copy for term in (
+            "initiated", "issued", "processed", "completed", "paid", "days", "payment method",
+        ))
+        assert "approval" not in email["body"].lower()
+        assert scenario.writes() == (0, 0, 0)
+        assert decide(client).status_code == 200
+        with closing(sqlite3.connect(scenario.settings.mock_backend_db)) as db:
+            assert db.execute("SELECT subject, body FROM emails").fetchall() == [
+                (email["subject"], email["body"])
+            ]
+        receipts = [e["payload"]["receipt"] for e in trace(client) if e["type"] == "action_executed"]
+        assert [r["status"] for r in receipts] == ["succeeded", "queued"]
+
+
 def test_pause_recreate_approve_and_replay(scenario: Scenario) -> None:
     with scenario.client() as client:
         pending = submit(client)
@@ -184,6 +217,9 @@ def test_edit_is_verified_and_bound(scenario: Scenario) -> None:
         assert body["approval"]["status"] == "edited"
         assert body["approval"]["required_role"] == "support_agent"
         assert body["resolution"]["amount"] == 1500
+        reviewed = json.loads(scenario.deps.judge.calls[-1][1])["resolution"]
+        assert "1,500" in reviewed["customer_message_draft"]
+        assert reviewed["proposed_actions"][1]["args"]["body"] == "Refund of INR 1500."
         assert body["resolution"]["proposed_actions"][0]["args"]["amount"] == 1500
         with closing(sqlite3.connect(scenario.settings.mock_backend_db)) as db:
             assert db.execute("SELECT body FROM emails").fetchone() == ("Refund of INR 1500.",)
