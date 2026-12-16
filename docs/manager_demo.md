@@ -1,4 +1,49 @@
-# S1 manager demonstration · pending
+# S1 manager demonstration · completed
+
+**PASS · December 15, 2026 · 17:59:37–18:03:05 UTC.** This separate live
+service demonstration used synthetic data and simulated roles supplied by
+the X-Role header. Production authentication was outside its scope. The mock
+refund moved no money. The queued email has no delivery confirmation.
+
+### Retained evidence
+
+Local evidence directory
+`.cache/p11-manager-af3a7446310240898ee7642ef1094f00/`.
+The request and enterprise records identify `p11_s1`, customer C001 and
+order 4821 for wireless earbuds. The October 30 order falls under refund
+policy v3. The eligible INR 2,499 proposal cited refund-policy-v3 §2.1 and
+§4.2, damaged-goods-sop §1.3 and electronics-policy §1.1.
+
+| Audit events | Observed result |
+| --- | --- |
+| 1–9 | Request, intent, five evidence reads, policy retrieval and hard-rule check |
+| 10–12 | Grounding 1.00, zero unsupported claims, manager approval `appr_p11_s1` requested, `pending_approval` returned |
+| 13 | Support attempt blocked at 18:01:49 UTC. `support.txt` labels the HTTP 403. The audit event records the denial and status without the submitted role header. |
+| 14 | Manager approved at 18:03:05 UTC with no edited fields. Both proposed actions retained their original arguments. |
+| 15–17 | One mock refund attempt confirmed successful at 18:03:05.230284 UTC |
+| 18–20 | Email preparation began at 18:03:05.241698 UTC, after refund confirmation. One message queued. |
+| 21 | Final status `completed` |
+
+The pending and forbidden responses matched. Both row snapshots were empty
+for this order's refunds and all emails. Neither trace contained a customer
+write. The approved receipts and enterprise rows identify exactly one of each.
+
+- Mock refund `8b316d71-333a-4342-91ac-70d268f258c9` for INR 2,499.
+- Queued message `b54b35b5-a7fb-4478-ae3f-c6348164c80f` to C001.
+  Subject **Refund information**. Exact body follows.
+
+> Thank you for contacting us. This refund relates to your damaged item.
+
+The approved and replay response, trace and selected rows matched byte for
+byte across all three JSON pairs. Replay added no events or duplicate writes.
+Read-only SQLite inspection reconciled the durable decision, 21 audit events
+and enterprise records with the saved evidence.
+
+**Operator-reported shutdown.** Both jobs completed and no demonstration
+listeners remained. The two retained stop files show shutdown was requested.
+They cannot independently establish process exit or port release.
+
+## Reproduction runbook
 
 Use one dedicated Windows PowerShell session in the repository root. Paste
 one block at a time. This is a live provider request with synthetic data.
@@ -297,8 +342,8 @@ $demo
 ```
 
 Close the dedicated shell. Keep the original directory private even for a
-failed attempt. The manager demonstration remains pending until all checks
-pass and the trace and receipts have been reviewed.
+failed attempt. For any future reproduction, require all checks to pass
+and review the trace and receipts before recording success.
 
 ## Submission evidence inventory
 

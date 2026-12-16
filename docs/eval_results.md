@@ -1,5 +1,17 @@
 # Refund resolver evaluation results
 
+**P11 closed on December 15, 2026.** The official verdict remains **FAIL**.
+The [offline regression and targeted diagnostics](final_evaluation.md)
+provide separate evidence. The backend suite passed 376 tests including
+72 focused checks. Eleven unique live diagnostic cases yielded eight full
+golden passes, seven grounding passes and zero customer-facing writes.
+G34 succeeded through natural fallback. Controlled G47 remains failed.
+
+The separate [S1 manager demonstration](manager_demo.md) passed authorization,
+execution ordering and replay checks with one mock refund and one queued
+email. No funds moved and delivery was unverified. The second complete
+benchmark remains deferred. Revised full-set accuracy is unmeasured.
+
 ## December 15, 2026 · Official P11 benchmark
 
 **FAIL · 47/47 scored.** Eleven compatible batches completed with no duplicate

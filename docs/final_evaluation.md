@@ -1,6 +1,6 @@
 # Final evaluation
 
-**Production frozen · manager demonstration pending.** Start with the
+**P11 closed · production frozen · S1 manager demonstration passed.** Start with the
 [official results](eval_results.md) and [isolated manager runbook](manager_demo.md).
 The second full benchmark is deferred until mandatory submission materials
 are ready. Post-fix accuracy on all 47 cases has **not** been measured.
